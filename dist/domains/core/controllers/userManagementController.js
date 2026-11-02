@@ -189,9 +189,14 @@ const getOrganizationUsers = async (req, res, next) => {
             orgIdObj = new mongoose_1.default.Types.ObjectId(orgId);
         }
         catch { }
-        const employees = orgIdObj
-            ? await mongoose_1.default.connection.collection('employees').find({ companyId: orgIdObj }).toArray()
-            : [];
+        const empFilter = {
+            $or: [
+                { companyId: orgId },
+                { orgId: orgId },
+                ...(orgIdObj ? [{ companyId: orgIdObj }, { orgId: orgIdObj }] : [])
+            ]
+        };
+        const employees = await mongoose_1.default.connection.collection('employees').find(empFilter).toArray();
         // Merge: For each employee, if mapping exists, attach roleId and name
         const emailToMapping = new Map();
         mappings.forEach(m => emailToMapping.set(m.email.toLowerCase(), m));

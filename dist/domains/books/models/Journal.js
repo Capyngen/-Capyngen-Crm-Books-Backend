@@ -72,3 +72,4 @@ if (!mongoose_1.default.models.BooksJournal) {
     }
     catch (e) { }
 }
+exports.default = exports.Journal;

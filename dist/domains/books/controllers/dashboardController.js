@@ -416,21 +416,35 @@ const getInventoryDashboardData = async (req, res) => {
     try {
         const tenantFilter = (0, exports.buildTenantFilter)(req);
         const packagesColl = mongoose_1.default.connection.collection('packages');
+        const putawaysColl = mongoose_1.default.connection.collection('putaways');
+        const stockLedgerColl = mongoose_1.default.connection.collection('stockledgers');
         let items = [];
         let salesOrders = [];
         let shipments = [];
         let warehouses = [];
         let transferOrders = [];
         let packagesList = [];
+        let pendingPutawaysCount = 0;
+        let recentStockMovements = [];
         try {
-            [items, salesOrders, shipments, warehouses, transferOrders, packagesList] = await Promise.all([
+            const [itRes, soRes, shRes, whRes, toRes, pkgRes, putRes, legRes] = await Promise.all([
                 Item_1.default.find(tenantFilter).lean(),
                 SalesOrder_1.default.find(tenantFilter).sort({ createdAt: -1 }).lean(),
                 Shipment_1.default.find(tenantFilter).lean(),
                 Warehouse_1.default.find(tenantFilter).lean(),
                 TransferOrder_1.default.find(tenantFilter).lean(),
-                packagesColl.find(tenantFilter).toArray()
+                packagesColl.find(tenantFilter).toArray(),
+                putawaysColl.countDocuments({ ...tenantFilter, status: { $in: ['Pending', 'In Progress', 'Assigned', 'Draft'] } }).catch(() => 0),
+                stockLedgerColl.find(tenantFilter).sort({ timestamp: -1, createdAt: -1 }).limit(8).toArray().catch(() => [])
             ]);
+            items = itRes;
+            salesOrders = soRes;
+            shipments = shRes;
+            warehouses = whRes;
+            transferOrders = toRes;
+            packagesList = pkgRes;
+            pendingPutawaysCount = putRes;
+            recentStockMovements = legRes;
             // Safely resolve customer details without Mongoose populate throwing CastError
             const custIds = salesOrders
                 .map((so) => so.customer?._id || so.customer)
@@ -459,13 +473,16 @@ const getInventoryDashboardData = async (req, res) => {
             items = await mongoose_1.default.connection.collection('items').find(tenantFilter).toArray();
         }
         let totalQuantityOnHand = 0;
+        let totalCommittedStock = 0;
         let lowStockCount = 0;
         let outOfStockCount = 0;
         const lowStockItems = [];
         items.forEach((item) => {
-            const stock = item.stockOnHand ?? item.quantityOnHand ?? 0;
+            const stock = item.stockOnHand ?? item.stock ?? item.quantityOnHand ?? 0;
+            const committed = item.committedStock ?? 0;
             const reorder = item.reorderPoint ?? 10;
             totalQuantityOnHand += stock;
+            totalCommittedStock += committed;
             if (stock === 0) {
                 outOfStockCount++;
                 lowStockCount++;
@@ -490,6 +507,7 @@ const getInventoryDashboardData = async (req, res) => {
                 });
             }
         });
+        const availableToPromise = Math.max(0, totalQuantityOnHand - totalCommittedStock);
         const pendingPackingOrders = salesOrders.filter((so) => (so.status === 'Open' || so.status === 'Confirmed' || so.status === 'Pending') &&
             so.fulfillmentStatus !== 'Fulfilled');
         let itemsToBePacked = 0;
@@ -541,17 +559,45 @@ const getInventoryDashboardData = async (req, res) => {
             data: {
                 totalSkus: items.length,
                 totalQuantityOnHand,
+                totalCommittedStock,
+                availableToPromise,
                 lowStockCount,
                 outOfStockCount,
                 itemsToBePacked,
                 pendingPackingOrdersCount: pendingPackingOrders.length,
                 itemsToBeShipped,
                 pendingShipmentsCount: pendingShipments.length,
+                pendingPutawaysCount,
                 totalWarehouses: warehouses.length,
                 inTransitTransfers,
                 orderSummary,
                 recentOrders,
-                lowStockItems: lowStockItems.slice(0, 6)
+                lowStockItems: lowStockItems.slice(0, 6),
+                stockBuckets: {
+                    inboundDock: pendingPutawaysCount,
+                    quarantineQc: 0,
+                    storageBins: totalQuantityOnHand,
+                    committedStock: totalCommittedStock,
+                    pickedCart: itemsToBePacked,
+                    packingTable: packedPackages.length,
+                    outboundBay: pendingShipments.length,
+                    inTransit: inTransitTransfers,
+                    scrapBay: 0,
+                    availableToPromise
+                },
+                recentStockMovements: recentStockMovements.map((l) => ({
+                    id: l._id,
+                    docType: l.referenceDocType,
+                    docNumber: l.referenceDocNumber,
+                    itemSku: l.itemSku,
+                    itemName: l.itemName,
+                    from: l.bucketFrom,
+                    to: l.bucketTo,
+                    qty: l.quantity,
+                    valuation: l.totalValuation,
+                    actor: l.actor?.name || 'Warehouse Operator',
+                    timestamp: l.timestamp || l.createdAt
+                }))
             }
         });
     }

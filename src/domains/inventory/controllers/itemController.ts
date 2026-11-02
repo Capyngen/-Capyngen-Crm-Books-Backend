@@ -64,7 +64,7 @@ export async function findItemById(id: string, tenantFilter: any = {}) {
 export const getItemById = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const tenantFilter = buildTenantFilter(req);
-    const item = await findItemById(req.params.id, tenantFilter);
+    const item = await findItemById(String(req.params.id || ""), tenantFilter);
     if (!item) {
       return res.status(404).json({ success: false, message: 'Item not found' });
     }
@@ -126,7 +126,7 @@ export const assembleKit = async (req: Request, res: Response) => {
 
 export const getItemMovements = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const itemId = req.params.id;
+    const itemId = String(req.params.id || "");
     const filter = {
       $or: [
         { itemId },
@@ -146,7 +146,7 @@ export const getItemMovements = async (req: Request, res: Response, next: NextFu
 
 export const getItemTransactions = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const itemId = req.params.id;
+    const itemId = String(req.params.id || "");
     const lineFilter = {
       $or: [
         { 'items.item': itemId },
@@ -177,7 +177,7 @@ export const getItemTransactions = async (req: Request, res: Response, next: Nex
 
 export const getItemActivity = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const itemId = req.params.id;
+    const itemId = String(req.params.id || "");
     const item = await findItemById(itemId);
     if (!item) return res.status(404).json({ success: false, message: 'Item not found' });
 

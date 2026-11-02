@@ -571,9 +571,23 @@ class AdvancedReportsService {
         let payrollTotal = 0;
         try {
             const db = mongoose_1.default.connection.db;
-            if (db && orgId && mongoose_1.default.Types.ObjectId.isValid(orgId)) {
-                const payrollRecords = await db.collection('payrollrecords').find({ companyId: new mongoose_1.default.Types.ObjectId(orgId) }).toArray();
-                payrollTotal = payrollRecords.reduce((sum, r) => sum + (r.grossSalary || 0), 0);
+            if (db && orgId) {
+                const orgObjId = mongoose_1.default.Types.ObjectId.isValid(orgId) ? new mongoose_1.default.Types.ObjectId(orgId) : null;
+                const payrollFilter = {
+                    $or: [
+                        { companyId: orgId },
+                        { orgId: orgId },
+                        ...(orgObjId ? [{ companyId: orgObjId }, { orgId: orgObjId }] : [])
+                    ]
+                };
+                const payrollRecords = await db.collection('payrollrecords').find(payrollFilter).toArray();
+                if (payrollRecords.length > 0) {
+                    payrollTotal = payrollRecords.reduce((sum, r) => sum + (r.grossSalary || r.totalGrossPay || 0), 0);
+                }
+                else {
+                    const batches = await db.collection('payrollbatches').find(payrollFilter).toArray();
+                    payrollTotal = batches.reduce((sum, b) => sum + (b.totalGrossPay || b.grossPay || 0), 0);
+                }
             }
         }
         catch (e) {

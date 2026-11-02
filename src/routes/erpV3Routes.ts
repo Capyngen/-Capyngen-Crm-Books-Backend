@@ -6,7 +6,9 @@ const router = Router();
 
 // Helper to extract orgId
 const getOrgId = (req: Request): string => {
-  return (req as any).orgId || (req as any).user?.orgId || req.headers['x-org-id'] as string || '6aa797278d301b4735f1d322';
+  const h = req.headers['x-org-id'];
+  const headerVal = Array.isArray(h) ? h[0] : h;
+  return String((req as any).orgId || (req as any).user?.orgId || headerVal || '6aa797278d301b4735f1d322');
 };
 
 // 1. Get Dynamic ERP Configuration
@@ -39,8 +41,8 @@ router.put('/config', async (req: Request, res: Response) => {
 router.get('/atp/:itemId', async (req: Request, res: Response) => {
   try {
     const orgId = getOrgId(req);
-    const { itemId } = req.params;
-    const warehouseId = req.query.warehouseId as string | undefined;
+    const itemId = String(req.params.itemId || '');
+    const warehouseId = req.query.warehouseId ? String(req.query.warehouseId) : undefined;
     const atpData = await EnterpriseV3MasterService.calculateATP(orgId, itemId, warehouseId);
     res.json({ success: true, data: atpData });
   } catch (error: any) {

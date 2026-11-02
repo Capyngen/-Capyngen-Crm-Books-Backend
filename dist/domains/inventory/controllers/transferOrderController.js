@@ -6,6 +6,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.receiveTransferOrder = exports.dispatchTransferOrder = exports.deleteTransferOrder = exports.updateTransferOrder = exports.createTransferOrder = exports.getTransferOrderById = exports.getTransferOrders = void 0;
 const TransferOrder_1 = __importDefault(require("../models/TransferOrder"));
 const Item_1 = __importDefault(require("../models/Item"));
+const StockLedger_1 = __importDefault(require("../models/StockLedger"));
 const PostingEngine_1 = require("../../books/services/PostingEngine");
 const context_1 = require("../../../context");
 const ApprovalWorkflowService_1 = require("../../../core/services/ApprovalWorkflowService");
@@ -195,6 +196,23 @@ const dispatchTransferOrder = async (req, res, next) => {
         if (req.body.trackingNumber)
             order.trackingNumber = req.body.trackingNumber;
         await order.save();
+        // Double-Entry Stock Ledger: Hub A -> In-Transit Bucket
+        for (const line of order.items) {
+            await StockLedger_1.default.create({
+                companyId: orgId,
+                orgId,
+                itemId: line.item,
+                fromLocation: { type: 'WAREHOUSE_HUB', code: fromWhId },
+                toLocation: { type: 'IN_TRANSIT_VEHICLE', code: order.trackingNumber || 'Inter-Hub Transit Vehicle' },
+                bucketFrom: 'ACTIVE_STORAGE_BINS',
+                bucketTo: 'IN_TRANSIT',
+                quantity: line.quantity,
+                referenceDocType: 'TRANSFER_ORDER',
+                referenceDocNumber: order.transferNumber,
+                actor: { name: req.user?.displayName || 'Logistics Coordinator', role: 'Dispatch Gate' },
+                timestamp: new Date()
+            }).catch((e) => console.warn('Could not record dispatch ledger for transfer order:', e));
+        }
         // Trigger GL Posting
         try {
             await PostingEngine_1.PostingEngine.handleEvent('STOCK_TRANSFER_DISPATCHED', {
@@ -283,6 +301,23 @@ const receiveTransferOrder = async (req, res, next) => {
         order.receivedDate = new Date();
         order.receivedBy = req.user?._id?.toString() || req.user?.displayName || 'User';
         await order.save();
+        // Double-Entry Stock Ledger: In-Transit Bucket -> Hub B Active Bins
+        for (const line of order.items) {
+            await StockLedger_1.default.create({
+                companyId: orgId,
+                orgId,
+                itemId: line.item,
+                fromLocation: { type: 'IN_TRANSIT_VEHICLE', code: order.trackingNumber || 'Inter-Hub Transit Vehicle' },
+                toLocation: { type: 'WAREHOUSE_HUB', code: toWhId, bin: line.toBin || 'DEFAULT' },
+                bucketFrom: 'IN_TRANSIT',
+                bucketTo: 'ACTIVE_STORAGE_BINS',
+                quantity: line.quantity,
+                referenceDocType: 'TRANSFER_RECEIPT',
+                referenceDocNumber: order.transferNumber,
+                actor: { name: req.user?.displayName || 'Inbound Receiver', role: 'Receiving Dock' },
+                timestamp: new Date()
+            }).catch((e) => console.warn('Could not record receipt ledger for transfer order:', e));
+        }
         // Trigger GL Posting
         try {
             await PostingEngine_1.PostingEngine.handleEvent('STOCK_TRANSFER_RECEIVED', {

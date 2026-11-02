@@ -64,7 +64,7 @@ export const findCustomerById = async (customerId: string, extraFilter: any = {}
 export const getCustomerById = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const tenantFilter = buildTenantFilter(req);
-    const customer = await findCustomerById(req.params.id, tenantFilter);
+    const customer = await findCustomerById(String(req.params.id || ''), tenantFilter);
 
     if (!customer) {
       return res.status(404).json({ success: false, message: 'Customer not found' });
@@ -114,7 +114,7 @@ export const deleteCustomer = async (req: Request, res: Response, next: NextFunc
 export const getCustomerTransactions = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const orgId = (req as any).org?._id || requestContext.getStore()?.orgId;
-    const customerId = req.params.id;
+    const customerId = String(req.params.id || "");
 
     const customerFilter = {
       $or: [
@@ -154,7 +154,7 @@ export const getCustomerTransactions = async (req: Request, res: Response, next:
 
 export const getCustomerStatement = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const customerId = req.params.id;
+    const customerId = String(req.params.id || "");
     const customer = await findCustomerById(customerId);
     if (!customer) {
       return res.status(404).json({ success: false, message: 'Customer not found' });
@@ -187,7 +187,7 @@ export const getCustomerStatement = async (req: Request, res: Response, next: Ne
     // Invoices are Debits (increase customer balance)
     invoices.forEach(inv => {
       statementLines.push({
-        date: inv.invoiceDate || inv.createdAt,
+        date: inv.invoiceDate || (inv as any).createdAt,
         type: 'Invoice',
         reference: inv.invoiceNumber,
         details: `Invoice #${inv.invoiceNumber}`,
@@ -199,7 +199,7 @@ export const getCustomerStatement = async (req: Request, res: Response, next: Ne
     // Payments are Credits (decrease customer balance)
     payments.forEach(pmt => {
       statementLines.push({
-        date: pmt.paymentDate || pmt.createdAt,
+        date: pmt.paymentDate || (pmt as any).createdAt,
         type: 'Payment',
         reference: pmt.paymentNumber,
         details: `Payment Received #${pmt.paymentNumber} (${pmt.paymentMode || 'Cash'})`,
@@ -211,7 +211,7 @@ export const getCustomerStatement = async (req: Request, res: Response, next: Ne
     // Credit notes are Credits (decrease customer balance)
     creditNotes.forEach(cn => {
       statementLines.push({
-        date: cn.creditNoteDate || cn.createdAt,
+        date: cn.creditNoteDate || (cn as any).createdAt,
         type: 'Credit Note',
         reference: cn.creditNoteNumber,
         details: `Credit Note #${cn.creditNoteNumber}`,
@@ -267,7 +267,7 @@ export const getCustomerStatement = async (req: Request, res: Response, next: Ne
 
 export const getCustomerActivity = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const customerId = req.params.id;
+    const customerId = String(req.params.id || "");
     const customer = await findCustomerById(customerId);
     if (!customer) {
       return res.status(404).json({ success: false, message: 'Customer not found' });
@@ -319,8 +319,8 @@ export const getCustomerActivity = async (req: Request, res: Response, next: Nex
         referenceId: inv._id,
         referenceNumber: inv.invoiceNumber,
         actorName: 'Billing Engine',
-        timestamp: inv.createdAt || inv.invoiceDate,
-        date: inv.invoiceDate || inv.createdAt,
+        timestamp: (inv as any).createdAt || inv.invoiceDate,
+        date: inv.invoiceDate || (inv as any).createdAt,
         status: inv.status
       });
     });
@@ -336,8 +336,8 @@ export const getCustomerActivity = async (req: Request, res: Response, next: Nex
         referenceId: pmt._id,
         referenceNumber: pmt.paymentNumber,
         actorName: 'Accounts Team',
-        timestamp: pmt.createdAt || pmt.paymentDate,
-        date: pmt.paymentDate || pmt.createdAt,
+        timestamp: (pmt as any).createdAt || pmt.paymentDate,
+        date: pmt.paymentDate || (pmt as any).createdAt,
         status: 'Processed'
       });
     });
@@ -353,8 +353,8 @@ export const getCustomerActivity = async (req: Request, res: Response, next: Nex
         referenceId: so._id,
         referenceNumber: so.salesOrderNumber,
         actorName: 'Sales Department',
-        timestamp: so.createdAt || so.salesOrderDate,
-        date: so.salesOrderDate || so.createdAt,
+        timestamp: (so as any).createdAt || so.salesOrderDate,
+        date: so.salesOrderDate || (so as any).createdAt,
         status: so.status
       });
     });
@@ -370,8 +370,8 @@ export const getCustomerActivity = async (req: Request, res: Response, next: Nex
         referenceId: qt._id,
         referenceNumber: qt.quoteNumber,
         actorName: 'Sales Department',
-        timestamp: qt.createdAt || qt.quoteDate,
-        date: qt.quoteDate || qt.createdAt,
+        timestamp: (qt as any).createdAt || qt.quoteDate,
+        date: qt.quoteDate || (qt as any).createdAt,
         status: qt.status
       });
     });
@@ -387,8 +387,8 @@ export const getCustomerActivity = async (req: Request, res: Response, next: Nex
         referenceId: cn._id,
         referenceNumber: cn.creditNoteNumber,
         actorName: 'Accounts Team',
-        timestamp: cn.createdAt || cn.creditNoteDate,
-        date: cn.creditNoteDate || cn.createdAt,
+        timestamp: (cn as any).createdAt || cn.creditNoteDate,
+        date: cn.creditNoteDate || (cn as any).createdAt,
         status: cn.status
       });
     });
@@ -409,7 +409,7 @@ export const getCustomerActivity = async (req: Request, res: Response, next: Nex
 
 export const getCustomerSubscriptions = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const customerId = req.params.id;
+    const customerId = String(req.params.id || "");
     const customerFilter = {
       $or: [
         { customer: customerId },
@@ -428,7 +428,7 @@ export const getCustomerSubscriptions = async (req: Request, res: Response, next
 
 export const getCustomerInvoices = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const customerId = req.params.id;
+    const customerId = String(req.params.id || "");
     const customerFilter = {
       $or: [
         { customer: customerId },
@@ -446,7 +446,7 @@ export const getCustomerInvoices = async (req: Request, res: Response, next: Nex
 
 export const getCustomerQuotes = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const customerId = req.params.id;
+    const customerId = String(req.params.id || "");
     const customerFilter = {
       $or: [
         { customer: customerId },
@@ -464,7 +464,7 @@ export const getCustomerQuotes = async (req: Request, res: Response, next: NextF
 
 export const getCustomerSalesOrders = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const customerId = req.params.id;
+    const customerId = String(req.params.id || "");
     const customerFilter = {
       $or: [
         { customer: customerId },
@@ -482,7 +482,7 @@ export const getCustomerSalesOrders = async (req: Request, res: Response, next: 
 
 export const getCustomerPayments = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const customerId = req.params.id;
+    const customerId = String(req.params.id || "");
     const customerFilter = {
       $or: [
         { customer: customerId },
@@ -500,7 +500,7 @@ export const getCustomerPayments = async (req: Request, res: Response, next: Nex
 
 export const getCustomerCreditNotes = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const customerId = req.params.id;
+    const customerId = String(req.params.id || "");
     const customerFilter = {
       $or: [
         { customer: customerId },
@@ -518,7 +518,7 @@ export const getCustomerCreditNotes = async (req: Request, res: Response, next: 
 
 export const getCustomerPortalLink = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const customer = await findCustomerById(req.params.id);
+    const customer = await findCustomerById(String(req.params.id || ""));
     if (!customer) return res.status(404).json({ success: false, message: 'Customer not found' });
     const host = req.get('host') || 'localhost:5173';
     const link = `http://${host}/portal/auth?token=cust_${customer._id}`;

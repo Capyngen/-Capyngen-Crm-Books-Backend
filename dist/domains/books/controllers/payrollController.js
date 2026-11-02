@@ -4,6 +4,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.getPayslipById = exports.downloadESICReturn = exports.downloadEPF_ECRFile = exports.downloadBankDisbursementFile = exports.disbursePayrollBatch = exports.approvePayrollBatch = exports.getPayrollBatchById = exports.getPayrollBatches = exports.processPayrollBatch = void 0;
+const mongoose_1 = __importDefault(require("mongoose"));
 const PayrollBatch_1 = __importDefault(require("../models/PayrollBatch"));
 const Payslip_1 = __importDefault(require("../models/Payslip"));
 const PayrollService_1 = require("../services/PayrollService");
@@ -53,6 +54,9 @@ const getPayrollBatches = async (req, res) => {
 exports.getPayrollBatches = getPayrollBatches;
 const getPayrollBatchById = async (req, res) => {
     try {
+        if (!mongoose_1.default.isValidObjectId(req.params.id)) {
+            return res.status(404).json({ success: false, message: 'Invalid batch ID' });
+        }
         const batch = await PayrollBatch_1.default.findById(req.params.id);
         if (!batch) {
             return res.status(404).json({ success: false, message: 'Payroll batch not found' });

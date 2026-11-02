@@ -7,6 +7,7 @@ exports.deleteAdjustment = exports.updateAdjustment = exports.getAdjustmentById 
 const context_1 = require("../../../context");
 const InventoryAdjustment_1 = __importDefault(require("../models/InventoryAdjustment"));
 const Item_1 = __importDefault(require("../models/Item"));
+const StockLedger_1 = __importDefault(require("../models/StockLedger"));
 const PostingEngine_1 = require("../../books/services/PostingEngine");
 const ApprovalWorkflowService_1 = require("../../../core/services/ApprovalWorkflowService");
 // @desc    Create new inventory adjustment
@@ -96,6 +97,30 @@ const createAdjustment = async (req, res, next) => {
                                 }
                             }
                             await item.save();
+                            // Write Double-Entry Stock Ledger
+                            const unitRate = item.costPrice || item.purchaseRate || 0;
+                            await StockLedger_1.default.create({
+                                companyId: orgId,
+                                orgId,
+                                itemId: item._id,
+                                itemSku: item.sku || '',
+                                itemName: item.name || '',
+                                fromLocation: qty < 0 ? { type: 'STORAGE_BIN', code: targetWh || 'BIN' } : { type: 'VIRTUAL_ADJUSTMENT', code: 'Found Excess' },
+                                toLocation: qty < 0 ? { type: 'SCRAP_BAY', code: 'Damaged / Discrepancy Bay' } : { type: 'STORAGE_BIN', code: targetWh || 'BIN' },
+                                bucketFrom: qty < 0 ? 'ACTIVE_STORAGE_BINS' : 'FOUND_EXCESS',
+                                bucketTo: qty < 0 ? 'SCRAP_BAY' : 'ACTIVE_STORAGE_BINS',
+                                quantity: Math.abs(qty),
+                                valuationRate: unitRate,
+                                totalValuation: Math.abs(qty) * unitRate,
+                                referenceDocType: 'ADJUSTMENT',
+                                referenceDocNumber: referenceNumber,
+                                actor: {
+                                    userId: userId || 'system',
+                                    name: user?.displayName || user?.name || user?.email || 'Storekeeper',
+                                    role: userRole || 'Warehouse Auditor'
+                                },
+                                timestamp: new Date()
+                            }).catch((err) => console.warn('Could not record stock ledger for adjustment:', err));
                         }
                     }
                 }

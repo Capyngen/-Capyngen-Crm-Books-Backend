@@ -39,7 +39,15 @@ exports.getFiscalYears = getFiscalYears;
 const previewClosing = async (req, res) => {
     try {
         const orgId = getOrgId(req);
-        const { fiscalYearId } = req.params;
+        let { fiscalYearId } = req.params;
+        if (!fiscalYearId || fiscalYearId === 'undefined') {
+            const activeFy = await FiscalYear_1.FiscalYear.findOne({ orgId, isClosed: false }).sort({ startDate: -1 });
+            if (activeFy)
+                fiscalYearId = activeFy._id.toString();
+        }
+        if (!fiscalYearId || fiscalYearId === 'undefined') {
+            return res.status(200).json({ success: true, message: 'No active fiscal year pending closing', netIncome: 0, retainedEarnings: 0 });
+        }
         const preview = await YearEndClosingService_1.YearEndClosingService.previewYearEndClosing(orgId, String(fiscalYearId));
         res.json(preview);
     }

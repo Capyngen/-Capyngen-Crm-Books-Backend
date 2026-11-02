@@ -101,7 +101,7 @@ export const deleteVendor = async (req: Request, res: Response, next: NextFuncti
 
 export const getVendorTransactions = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const vendorId = req.params.id;
+    const vendorId = String(req.params.id || "");
     const vendor = await Vendor.findById(vendorId).lean();
     if (!vendor) {
       return res.status(404).json({ success: false, message: 'Vendor not found' });
@@ -141,7 +141,7 @@ export const getVendorTransactions = async (req: Request, res: Response, next: N
 
 export const getVendorStatement = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const vendorId = req.params.id;
+    const vendorId = String(req.params.id || "");
     const vendor = await Vendor.findById(vendorId).lean();
     if (!vendor) {
       return res.status(404).json({ success: false, message: 'Vendor not found' });
@@ -254,7 +254,7 @@ export const getVendorStatement = async (req: Request, res: Response, next: Next
 
 export const getVendorActivity = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const vendorId = req.params.id;
+    const vendorId = String(req.params.id || "");
     const vendor = await Vendor.findById(vendorId).lean();
     if (!vendor) {
       return res.status(404).json({ success: false, message: 'Vendor not found' });
@@ -360,7 +360,7 @@ export const getVendorActivity = async (req: Request, res: Response, next: NextF
 
 export const getVendorBills = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const vendorId = req.params.id;
+    const vendorId = String(req.params.id || "");
     const vendorFilter = {
       $or: [
         { vendorId: vendorId },
@@ -376,7 +376,7 @@ export const getVendorBills = async (req: Request, res: Response, next: NextFunc
 
 export const getVendorPurchaseOrders = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const vendorId = req.params.id;
+    const vendorId = String(req.params.id || "");
     const vendorFilter = {
       $or: [
         { vendorId: vendorId },
@@ -392,7 +392,7 @@ export const getVendorPurchaseOrders = async (req: Request, res: Response, next:
 
 export const getVendorPayments = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const vendorId = req.params.id;
+    const vendorId = String(req.params.id || "");
     const vendorFilter = {
       $or: [
         { vendorId: vendorId },
@@ -408,7 +408,7 @@ export const getVendorPayments = async (req: Request, res: Response, next: NextF
 
 export const getVendorCredits = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const vendorId = req.params.id;
+    const vendorId = String(req.params.id || "");
     const vendorFilter = {
       $or: [
         { vendorId: vendorId },

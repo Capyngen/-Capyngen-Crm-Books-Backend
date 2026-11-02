@@ -6,6 +6,8 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.deletePutaway = exports.updatePutaway = exports.completePutaway = exports.createPutaway = exports.getPutawayById = exports.getPutaways = void 0;
 const mongoose_1 = __importDefault(require("mongoose"));
 const Putaway_1 = __importDefault(require("../models/Putaway"));
+const Item_1 = __importDefault(require("../models/Item"));
+const StockLedger_1 = __importDefault(require("../models/StockLedger"));
 const tenantFilter_1 = require("../../../core/utils/tenantFilter");
 const getPutaways = async (req, res, next) => {
     try {
@@ -131,15 +133,63 @@ const completePutaway = async (req, res, next) => {
             $set: {
                 status: 'Put Away Completed',
                 completedAt: new Date(),
-                completedBy: req.user?.name || req.user?.email || 'User'
+                completedBy: req.user?.name || req.user?.email || 'Warehouse Operator'
             }
         }, { new: true });
         if (!doc) {
             return res.status(404).json({ success: false, message: 'Putaway not found' });
         }
+        // Atomic Stock Transition: Move stock from Staging to Storage Bins (ATP Active)
+        const qty = Number(doc.quantity || 1);
+        const itemFilter = {};
+        if (doc.item && mongoose_1.default.isValidObjectId(doc.item)) {
+            itemFilter._id = doc.item;
+        }
+        else if (doc.itemSku) {
+            itemFilter.sku = doc.itemSku;
+        }
+        else if (doc.itemName) {
+            itemFilter.name = doc.itemName;
+        }
+        if (Object.keys(itemFilter).length > 0) {
+            const targetItem = await Item_1.default.findOne({ ...itemFilter, ...tenantFilter });
+            if (targetItem) {
+                await Item_1.default.updateOne({ _id: targetItem._id }, {
+                    $inc: {
+                        stockOnHand: qty,
+                        stock: qty
+                    },
+                    $set: { updatedAt: new Date() }
+                });
+                // Record Double-Entry Stock Ledger
+                await StockLedger_1.default.create({
+                    companyId: doc.companyId || tenantFilter.companyId,
+                    orgId: doc.orgId || tenantFilter.orgId,
+                    itemId: targetItem._id,
+                    itemSku: targetItem.sku || doc.itemSku || '',
+                    itemName: targetItem.name || doc.itemName || '',
+                    fromLocation: { type: 'DOCK_BAY', code: doc.stagingDock || 'Inbound Receiving Bay A-1' },
+                    toLocation: { type: 'STORAGE_BIN', code: doc.targetBin || 'BIN-RACK-B04' },
+                    bucketFrom: 'INBOUND_DOCK',
+                    bucketTo: 'ACTIVE_STORAGE_BINS',
+                    quantity: qty,
+                    valuationRate: targetItem.costPrice || targetItem.purchaseRate || 0,
+                    totalValuation: qty * (targetItem.costPrice || targetItem.purchaseRate || 0),
+                    referenceDocType: 'PUTAWAY',
+                    referenceDocNumber: doc.putawayNumber,
+                    batchNumber: doc.batchNumber || '',
+                    actor: {
+                        userId: req.user?._id || req.user?.id,
+                        name: req.user?.name || req.user?.email || 'Warehouse Operator',
+                        role: 'Forklift Operator'
+                    },
+                    timestamp: new Date()
+                }).catch((err) => console.warn('Could not record stock ledger for putaway:', err));
+            }
+        }
         res.status(200).json({
             success: true,
-            message: 'Putaway marked Completed',
+            message: 'Putaway marked Completed and stock placed in sellable bin (ATP Active)',
             data: doc
         });
     }

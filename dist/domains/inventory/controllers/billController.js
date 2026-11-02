@@ -186,6 +186,9 @@ const getBills = async (req, res, next) => {
 exports.getBills = getBills;
 const getBillById = async (req, res, next) => {
     try {
+        if (!mongoose_1.default.isValidObjectId(req.params.id)) {
+            return res.status(404).json({ success: false, message: 'Invalid bill ID' });
+        }
         const tenantFilter = (0, tenantFilter_1.buildTenantFilter)(req);
         const filter = { _id: req.params.id, ...tenantFilter };
         const doc = await Bill_1.default.findOne(filter)

@@ -47,3 +47,4 @@ const AssetCategorySchema = new mongoose_1.Schema({
     isActive: { type: Boolean, default: true }
 }, { timestamps: true });
 exports.AssetCategory = mongoose_1.default.models.AssetCategory || mongoose_1.default.model('AssetCategory', AssetCategorySchema);
+exports.default = exports.AssetCategory;

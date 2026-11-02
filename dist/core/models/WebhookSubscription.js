@@ -33,13 +33,42 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.WebhookSubscription = void 0;
+exports.LifecycleEvent = exports.WebhookDeliveryLog = exports.WebhookSubscription = void 0;
 const mongoose_1 = __importStar(require("mongoose"));
 const WebhookSubscriptionSchema = new mongoose_1.Schema({
     orgId: { type: String, required: true, index: true },
     url: { type: String, required: true },
+    description: { type: String },
     events: [{ type: String }],
     secret: { type: String, required: true },
-    isActive: { type: Boolean, default: true }
+    isActive: { type: Boolean, default: true },
+    failureCount: { type: Number, default: 0 },
+    lastDeliveryStatus: { type: String },
+    lastDeliveredAt: { type: Date }
 }, { timestamps: true });
-exports.WebhookSubscription = mongoose_1.default.model('WebhookSubscription', WebhookSubscriptionSchema);
+exports.WebhookSubscription = mongoose_1.default.models.WebhookSubscription || mongoose_1.default.model('WebhookSubscription', WebhookSubscriptionSchema);
+const WebhookDeliveryLogSchema = new mongoose_1.Schema({
+    orgId: { type: String, required: true, index: true },
+    subscriptionId: { type: mongoose_1.Schema.Types.ObjectId, ref: 'WebhookSubscription', required: true, index: true },
+    event: { type: String, required: true, index: true },
+    url: { type: String, required: true },
+    requestHeaders: { type: mongoose_1.Schema.Types.Mixed },
+    requestPayload: { type: mongoose_1.Schema.Types.Mixed },
+    responseStatus: { type: Number },
+    responseBody: { type: String },
+    latencyMs: { type: Number },
+    isSuccess: { type: Boolean, default: false },
+    errorMessage: { type: String }
+}, { timestamps: true });
+exports.WebhookDeliveryLog = mongoose_1.default.models.WebhookDeliveryLog || mongoose_1.default.model('WebhookDeliveryLog', WebhookDeliveryLogSchema);
+const LifecycleEventSchema = new mongoose_1.Schema({
+    orgId: { type: String, required: true, index: true },
+    eventId: { type: String, required: true, unique: true },
+    eventType: { type: String, required: true, index: true },
+    domain: { type: String, required: true, enum: ['billing', 'books', 'inventory'], default: 'billing' },
+    entityId: { type: String },
+    payload: { type: mongoose_1.Schema.Types.Mixed },
+    status: { type: String, enum: ['DELIVERED', 'PENDING', 'FAILED'], default: 'DELIVERED' },
+    subscribersNotified: { type: Number, default: 0 }
+}, { timestamps: true });
+exports.LifecycleEvent = mongoose_1.default.models.LifecycleEvent || mongoose_1.default.model('LifecycleEvent', LifecycleEventSchema);

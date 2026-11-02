@@ -28,9 +28,27 @@ const verifyCapyngenToken = async (req, res, next) => {
         const decoded = jsonwebtoken_1.default.verify(token, secret);
         // Fetch Employee from HRMS collection (Cross-collection read)
         // Since we are connected to hrms_crm DB, 'employees' collection exists.
-        const employeeDoc = await mongoose_1.default.connection.collection('employees').findOne({
-            _id: new mongoose_1.default.Types.ObjectId(decoded._id || decoded.id)
-        });
+        let employeeDoc = null;
+        if (mongoose_1.default.isValidObjectId(decoded._id || decoded.id)) {
+            employeeDoc = await mongoose_1.default.connection.collection('employees').findOne({
+                _id: new mongoose_1.default.Types.ObjectId(decoded._id || decoded.id)
+            });
+        }
+        // TIER 2 FALLBACK: Search by email if decoded._id is company ID or not directly the employee ObjectId
+        if (!employeeDoc && decoded.email) {
+            employeeDoc = await mongoose_1.default.connection.collection('employees').findOne({
+                email: decoded.email.toLowerCase().trim()
+            });
+        }
+        // TIER 3 FALLBACK: Search by companyId / orgId for company owner / admin
+        if (!employeeDoc && (decoded.companyId || decoded.orgId)) {
+            const compIdStr = (decoded.companyId || decoded.orgId).toString();
+            if (mongoose_1.default.isValidObjectId(compIdStr)) {
+                employeeDoc = await mongoose_1.default.connection.collection('employees').findOne({
+                    companyId: new mongoose_1.default.Types.ObjectId(compIdStr)
+                });
+            }
+        }
         if (!employeeDoc) {
             return res.status(401).json({ success: false, message: 'User not found in Capyngen Ecosystem' });
         }
@@ -38,12 +56,13 @@ const verifyCapyngenToken = async (req, res, next) => {
         // Books logic relies on (req as any).user._id and (req as any).org._id
         req.user = {
             _id: employeeDoc._id.toString(),
-            role: employeeDoc.role,
-            email: employeeDoc.email,
+            role: employeeDoc.role || decoded.role || 'Admin',
+            email: employeeDoc.email || decoded.email,
             designation: employeeDoc.designation ? employeeDoc.designation.toString() : undefined
         };
+        const resolvedCompanyId = (employeeDoc.companyId || employeeDoc.orgId || decoded.companyId || decoded.orgId || '').toString();
         req.org = {
-            _id: employeeDoc.companyId.toString()
+            _id: resolvedCompanyId
         };
         next();
     }

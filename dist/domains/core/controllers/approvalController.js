@@ -250,8 +250,10 @@ const getDocumentTimeline = async (req, res, next) => {
                                     { paymentNumber: documentId },
                                     { invoiceNumber: documentId },
                                     { orderNumber: documentId },
+                                    { salesOrderNumber: documentId },
                                     { billNumber: documentId },
                                     { poNumber: documentId },
+                                    { purchaseOrderNumber: documentId },
                                     { workOrderNumber: documentId },
                                     { packageNumber: documentId },
                                     { shipmentNumber: documentId },
@@ -262,8 +264,12 @@ const getDocumentTimeline = async (req, res, next) => {
                                     { profileName: documentId },
                                     { transferNumber: documentId },
                                     { adjustmentNumber: documentId },
+                                    { receiveNumber: documentId },
+                                    { returnNumber: documentId },
                                     { sku: documentId },
-                                    { code: documentId }
+                                    { code: documentId },
+                                    { itemName: documentId },
+                                    { name: documentId }
                                 ]
                             },
                             orgCondition
@@ -290,9 +296,11 @@ const getDocumentTimeline = async (req, res, next) => {
             || doc?.quoteNumber
             || doc?.paymentNumber
             || doc?.invoiceNumber
+            || doc?.salesOrderNumber
             || doc?.orderNumber
             || doc?.billNumber
             || doc?.poNumber
+            || doc?.purchaseOrderNumber
             || doc?.workOrderNumber
             || doc?.packageNumber
             || doc?.shipmentNumber
@@ -303,9 +311,13 @@ const getDocumentTimeline = async (req, res, next) => {
             || doc?.profileName
             || doc?.transferNumber
             || doc?.adjustmentNumber
+            || doc?.receiveNumber
+            || doc?.returnNumber
             || doc?.sku
             || doc?.name
+            || doc?.itemName
             || doc?.displayName
+            || documentId
             || 'DOC-REF';
         const status = request?.status || doc?.approvalStatus || doc?.status || 'Approved';
         // If request already has a recorded dynamic timeline, return it directly

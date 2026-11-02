@@ -6,6 +6,8 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.receiveAndRestock = exports.deleteSalesReturn = exports.updateSalesReturn = exports.createSalesReturn = exports.getSalesReturnById = exports.getSalesReturns = void 0;
 const mongoose_1 = __importDefault(require("mongoose"));
 const SalesReturn_1 = __importDefault(require("../models/SalesReturn"));
+const Item_1 = __importDefault(require("../models/Item"));
+const StockLedger_1 = __importDefault(require("../models/StockLedger"));
 const tenantFilter_1 = require("../../../core/utils/tenantFilter");
 const getSalesReturns = async (req, res) => {
     try {
@@ -129,9 +131,59 @@ const receiveAndRestock = async (req, res) => {
         sReturn.receivedBy = userEmail;
         sReturn.receivedAt = new Date();
         await sReturn.save();
+        // If condition is Restockable, return units to Active Storage Bins (ATP Active)
+        const isRestockable = (sReturn.condition || '').toLowerCase().includes('good') ||
+            (sReturn.condition || '').toLowerCase().includes('restockable');
+        if (isRestockable) {
+            const returnQty = Number(sReturn.returnQty || 1);
+            const itemFilter = { $or: [] };
+            if (sReturn.itemSku)
+                itemFilter.$or.push({ sku: sReturn.itemSku });
+            if (sReturn.item && mongoose_1.default.isValidObjectId(sReturn.item))
+                itemFilter.$or.push({ _id: sReturn.item });
+            if (sReturn.item && typeof sReturn.item === 'string')
+                itemFilter.$or.push({ name: sReturn.item });
+            if (itemFilter.$or.length > 0) {
+                const matchedItem = await Item_1.default.findOne({ ...itemFilter, ...tenantFilter });
+                if (matchedItem) {
+                    await Item_1.default.updateOne({ _id: matchedItem._id }, {
+                        $inc: {
+                            stockOnHand: returnQty,
+                            stock: returnQty
+                        },
+                        $set: { updatedAt: new Date() }
+                    });
+                    // Write Stock Ledger entry (CUSTOMER_RETURN -> STORAGE_BIN)
+                    await StockLedger_1.default.create({
+                        companyId: sReturn.companyId || tenantFilter.companyId,
+                        orgId: sReturn.orgId || tenantFilter.orgId,
+                        itemId: matchedItem._id,
+                        itemSku: matchedItem.sku || sReturn.itemSku || '',
+                        itemName: matchedItem.name || sReturn.item || '',
+                        fromLocation: { type: 'CUSTOMER', code: sReturn.customerName || 'Customer Return' },
+                        toLocation: { type: 'STORAGE_BIN', code: sReturn.warehouse || 'Central Warehouse' },
+                        bucketFrom: 'CUSTOMER',
+                        bucketTo: 'ACTIVE_STORAGE_BINS',
+                        quantity: returnQty,
+                        valuationRate: matchedItem.costPrice || matchedItem.purchaseRate || 0,
+                        totalValuation: returnQty * (matchedItem.costPrice || matchedItem.purchaseRate || 0),
+                        referenceDocType: 'SALES_RETURN',
+                        referenceDocNumber: sReturn.rmaNumber,
+                        actor: {
+                            userId: req.user?._id || req.user?.id,
+                            name: userEmail,
+                            role: 'QC Return Inspector'
+                        },
+                        timestamp: new Date()
+                    }).catch((e) => console.warn('Could not record stock ledger for sales return:', e));
+                }
+            }
+        }
         res.json({
             success: true,
-            message: 'Items received, inspected, and restocked into inventory',
+            message: isRestockable
+                ? 'Items received, inspected, and restocked into active inventory'
+                : 'Items received and routed to scrap/quarantine (not restocked)',
             data: sReturn
         });
     }

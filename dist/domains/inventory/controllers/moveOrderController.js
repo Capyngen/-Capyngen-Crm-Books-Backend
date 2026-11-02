@@ -4,7 +4,10 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.deleteMoveOrder = exports.updateMoveOrder = exports.executeMoveOrder = exports.createMoveOrder = exports.getMoveOrderById = exports.getMoveOrders = void 0;
+const mongoose_1 = __importDefault(require("mongoose"));
 const MoveOrder_1 = __importDefault(require("../models/MoveOrder"));
+const Item_1 = __importDefault(require("../models/Item"));
+const StockLedger_1 = __importDefault(require("../models/StockLedger"));
 const tenantFilter_1 = require("../../../core/utils/tenantFilter");
 const getMoveOrders = async (req, res, next) => {
     try {
@@ -117,15 +120,66 @@ const executeMoveOrder = async (req, res, next) => {
             $set: {
                 status: 'Completed',
                 executedAt: new Date(),
-                executedBy: req.user?.name || req.user?.email || 'User'
+                executedBy: req.user?.name || req.user?.email || 'Warehouse Operator'
             }
         }, { new: true });
         if (!doc) {
             return res.status(404).json({ success: false, message: 'Move order not found' });
         }
+        // Atomic Move Order Execution (Bin-to-Bin Relocation)
+        // Rule: Total godown stock balance remains unchanged; bin coordinates update.
+        const qty = Number(doc.quantity || 1);
+        const itemFilter = { $or: [] };
+        if (doc.item && mongoose_1.default.isValidObjectId(doc.item))
+            itemFilter.$or.push({ _id: doc.item });
+        if (doc.itemSku)
+            itemFilter.$or.push({ sku: doc.itemSku });
+        if (doc.itemName)
+            itemFilter.$or.push({ name: doc.itemName });
+        if (itemFilter.$or.length > 0) {
+            const matchedItem = await Item_1.default.findOne(itemFilter);
+            if (matchedItem) {
+                // Update batch / warehouse stock bin if matching fromBin
+                if (matchedItem.batches && Array.isArray(matchedItem.batches)) {
+                    const b = matchedItem.batches.find((batch) => batch.bin === doc.fromBin);
+                    if (b)
+                        b.bin = doc.toBin;
+                }
+                if (matchedItem.warehouseStock && Array.isArray(matchedItem.warehouseStock)) {
+                    const ws = matchedItem.warehouseStock.find((w) => w.bin === doc.fromBin);
+                    if (ws)
+                        ws.bin = doc.toBin;
+                }
+                await matchedItem.save();
+                // Write Double-Entry Stock Ledger (STORAGE_BIN fromBin -> STORAGE_BIN toBin)
+                const unitVal = matchedItem.costPrice || matchedItem.purchaseRate || 0;
+                await StockLedger_1.default.create({
+                    companyId: doc.companyId || tenantFilter.companyId,
+                    orgId: doc.orgId || tenantFilter.orgId,
+                    itemId: matchedItem._id,
+                    itemSku: matchedItem.sku || doc.itemSku || '',
+                    itemName: matchedItem.name || doc.itemName || '',
+                    fromLocation: { type: 'STORAGE_BIN', code: doc.fromBin },
+                    toLocation: { type: 'STORAGE_BIN', code: doc.toBin },
+                    bucketFrom: 'ACTIVE_STORAGE_BINS',
+                    bucketTo: 'ACTIVE_STORAGE_BINS',
+                    quantity: qty,
+                    valuationRate: unitVal,
+                    totalValuation: qty * unitVal,
+                    referenceDocType: 'MOVE_ORDER',
+                    referenceDocNumber: doc.moveOrderNumber,
+                    actor: {
+                        userId: req.user?._id || req.user?.id,
+                        name: req.user?.name || req.user?.email || 'Warehouse Operator',
+                        role: 'Warehouse Relocation Clerk'
+                    },
+                    timestamp: new Date()
+                }).catch((e) => console.warn('Could not record stock ledger for move order:', e));
+            }
+        }
         res.status(200).json({
             success: true,
-            message: 'Move order executed and marked Completed',
+            message: `Move order executed: ${qty} units relocated from ${doc.fromBin} to ${doc.toBin}`,
             data: doc
         });
     }

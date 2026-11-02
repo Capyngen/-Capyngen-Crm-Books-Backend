@@ -20,6 +20,7 @@ const Expense_1 = __importDefault(require("../../domains/books/models/Expense"))
 const CreditNote_1 = __importDefault(require("../../domains/billing/models/CreditNote"));
 const VendorCredit_1 = __importDefault(require("../../domains/inventory/models/VendorCredit"));
 const InventoryAdjustment_1 = __importDefault(require("../../domains/inventory/models/InventoryAdjustment"));
+const StockLedger_1 = require("../../domains/inventory/models/StockLedger");
 const Quote_1 = __importDefault(require("../../domains/billing/models/Quote"));
 const DeliveryChallan_1 = __importDefault(require("../../domains/inventory/models/DeliveryChallan"));
 const TransferOrder_1 = __importDefault(require("../../domains/inventory/models/TransferOrder"));
@@ -492,13 +493,60 @@ class ApprovalWorkflowService {
                 adj.status = 'Adjusted';
                 adj.approvalStatus = 'Approved';
                 await adj.save();
-                // Apply physical stock adjustment
+                // Apply physical stock adjustment & StockLedger entries
                 if (adj.items && Array.isArray(adj.items)) {
                     for (const line of adj.items) {
                         const qty = Number(line.quantityAdjusted || 0);
-                        await Item_1.default.findByIdAndUpdate(line.item, {
-                            $inc: { stock: qty, currentStock: qty, stockQuantity: qty }
-                        });
+                        const itemDoc = await Item_1.default.findById(line.item);
+                        if (itemDoc) {
+                            itemDoc.stock = Math.max(0, (itemDoc.stock || 0) + qty);
+                            itemDoc.stockQuantity = itemDoc.stock;
+                            if (itemDoc.currentStock !== undefined)
+                                itemDoc.currentStock = itemDoc.stock;
+                            const targetWh = line.warehouse || adj.warehouseId || itemDoc.defaultWarehouseId;
+                            if (targetWh) {
+                                if (!itemDoc.warehouseStock)
+                                    itemDoc.warehouseStock = [];
+                                let ws = itemDoc.warehouseStock.find((w) => w.warehouse?.toString() === targetWh.toString());
+                                if (ws) {
+                                    ws.stockOnHand = Math.max(0, (ws.stockOnHand || 0) + qty);
+                                    ws.availableStock = Math.max(0, ws.stockOnHand - (ws.committedStock || 0));
+                                }
+                                else {
+                                    itemDoc.warehouseStock.push({
+                                        warehouse: targetWh,
+                                        bin: '',
+                                        stockOnHand: Math.max(0, qty),
+                                        committedStock: 0,
+                                        availableStock: Math.max(0, qty)
+                                    });
+                                }
+                            }
+                            await itemDoc.save();
+                            const unitRate = itemDoc.costPrice || itemDoc.purchaseRate || 0;
+                            await StockLedger_1.StockLedger.create({
+                                companyId: orgId,
+                                orgId,
+                                itemId: itemDoc._id,
+                                itemSku: itemDoc.sku || '',
+                                itemName: itemDoc.name || '',
+                                fromLocation: qty < 0 ? { type: 'STORAGE_BIN', code: targetWh || 'BIN' } : { type: 'VIRTUAL_ADJUSTMENT', code: 'Found Excess' },
+                                toLocation: qty < 0 ? { type: 'SCRAP_BAY', code: 'Damaged / Discrepancy Bay' } : { type: 'STORAGE_BIN', code: targetWh || 'BIN' },
+                                bucketFrom: qty < 0 ? 'ACTIVE_STORAGE_BINS' : 'FOUND_EXCESS',
+                                bucketTo: qty < 0 ? 'SCRAP_BAY' : 'ACTIVE_STORAGE_BINS',
+                                quantity: Math.abs(qty),
+                                valuationRate: unitRate,
+                                totalValuation: Math.abs(qty) * unitRate,
+                                referenceDocType: 'ADJUSTMENT',
+                                referenceDocNumber: adj.referenceNumber || documentId,
+                                actor: {
+                                    userId: approverUser._id?.toString() || approverUser.id,
+                                    name: approverUser.displayName || approverUser.name || approverUser.email || 'Approver',
+                                    role: approverRole?.name || 'Manager / Approver'
+                                },
+                                timestamp: new Date()
+                            }).catch((err) => console.warn('Could not record stock ledger for adjustment approval:', err));
+                        }
                     }
                 }
                 await PostingEngine_1.PostingEngine.handleEvent('INVENTORY_ADJUSTMENT', { adjustmentId: adj._id.toString(), companyId: orgId });

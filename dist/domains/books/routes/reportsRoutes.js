@@ -48,7 +48,7 @@ router.get('/cash-flow', reportsController_2.getCashFlow);
 router.get('/horizontal-pl', reportsController_2.getHorizontalPL);
 router.get('/horizontal-bs', reportsController_2.getHorizontalBS);
 router.get('/movement-of-equity', reportsController_2.getMovementOfEquity);
-router.get('/business-performance-ratios', reportsController_2.getBusinessPerformanceRatios);
+router.get(['/business-performance-ratios', '/business-ratios'], reportsController_2.getBusinessPerformanceRatios);
 router.get('/trial-balance', reportsController_3.getTrialBalance);
 router.get('/general-ledger', reportsController_3.getGeneralLedger);
 router.get('/journal-report', reportsController_3.getJournalReport);

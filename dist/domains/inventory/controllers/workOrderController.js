@@ -143,8 +143,16 @@ const completeWorkOrder = async (req, res, next) => {
         }
         // Capitalized Finished Goods Value
         const finishedGoodsCapitalized = Math.round((rawMaterialCost - scrapCost + laborOverheadCost) * 100) / 100;
-        // 2. Execute BOM Assembly in Inventory (deducts stock of components, increases finished goods)
-        await InventoryBOMService_1.InventoryBOMService.assembleKit(order.itemId, qtyToProduce);
+        // 2. Execute BOM Assembly in Inventory (deducts stock of components, increases finished goods, writes double-entry StockLedger)
+        await InventoryBOMService_1.InventoryBOMService.assembleKit(order.itemId, qtyToProduce, {
+            orgId,
+            referenceDocNumber: order.workOrderNumber,
+            actor: {
+                userId: req.user?._id?.toString(),
+                name: req.user?.displayName || req.user?.name || 'Production Supervisor',
+                role: 'Manufacturing Line Lead'
+            }
+        });
         // 3. Update Warehouse Stock
         if (order.targetWarehouseId) {
             if (!finishedGood.warehouseStock)
