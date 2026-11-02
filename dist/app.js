@@ -3,6 +3,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.extractSubdomainFromReq = void 0;
 const requestContext_1 = require("./core/middlewares/requestContext");
 const express_1 = __importDefault(require("express"));
 const http_proxy_middleware_1 = require("http-proxy-middleware");
@@ -158,8 +159,49 @@ const hrmsProxy = (0, http_proxy_middleware_1.createProxyMiddleware)({
     target: hrmsBackendUrl,
     changeOrigin: true,
 });
+const extractSubdomainFromReq = (req) => {
+    const explicit = req.body?.subdomain || req.headers['x-subdomain'];
+    if (explicit && typeof explicit === 'string' && explicit.trim()) {
+        const clean = explicit.trim().toLowerCase();
+        if (!['www', 'api', 'admin', 'app', 'localhost', 'books', 'billing', 'inventory'].includes(clean)) {
+            return clean;
+        }
+    }
+    const origin = req.headers.origin || req.headers.referer;
+    if (origin && typeof origin === 'string') {
+        try {
+            const parsed = new URL(origin);
+            const host = parsed.hostname.toLowerCase();
+            const parts = host.split('.');
+            if (parts.length >= 3 && !['www', 'api', 'admin', 'app', 'localhost', 'books', 'billing', 'inventory'].includes(parts[0])) {
+                return parts[0];
+            }
+        }
+        catch (e) { }
+    }
+    const hostHeader = req.headers.host || '';
+    if (hostHeader) {
+        const cleanHost = hostHeader.split(':')[0].toLowerCase();
+        const parts = cleanHost.split('.');
+        if (parts.length >= 3 && !['www', 'api', 'admin', 'app', 'localhost', 'books', 'billing', 'inventory'].includes(parts[0])) {
+            return parts[0];
+        }
+    }
+    return null;
+};
+exports.extractSubdomainFromReq = extractSubdomainFromReq;
 // Intercept login to extract token from cookie and send it in JSON body
 app.post('/api/v1/employees/login', express_1.default.json(), async (req, res) => {
+    const requestedSubdomain = (0, exports.extractSubdomainFromReq)(req);
+    let targetSubdomainTenant = null;
+    if (requestedSubdomain) {
+        try {
+            targetSubdomainTenant = await mongoose_1.default.connection.collection('companyprofiles').findOne({
+                subdomain: { $regex: new RegExp(`^${requestedSubdomain}$`, 'i') }
+            });
+        }
+        catch (e) { }
+    }
     try {
         const response = await fetch(hrmsBackendUrl + '/api/v1/employees/login', {
             method: 'POST',
@@ -184,6 +226,16 @@ app.post('/api/v1/employees/login', express_1.default.json(), async (req, res) =
         }
         if (token) {
             data.token = token;
+        }
+        // Multi-tenant Subdomain Isolation Enforcement (Proxy mode)
+        if (targetSubdomainTenant && data?.user) {
+            const userCompId = (data.user.companyId || data.user.company?._id || data.user.company?.id || '').toString();
+            if (userCompId && userCompId !== targetSubdomainTenant._id.toString()) {
+                return res.status(403).json({
+                    success: false,
+                    message: `Access Denied: Your account is not authorized for workspace "${targetSubdomainTenant.companyName || requestedSubdomain}". Please log in at your assigned organization URL.`
+                });
+            }
         }
         res.status(response.status).json(data);
     }
@@ -222,7 +274,8 @@ app.post('/api/v1/employees/login', express_1.default.json(), async (req, res) =
                         _id: companyIdStr,
                         id: companyIdStr,
                         name: companyName,
-                        companyName: companyName
+                        companyName: companyName,
+                        subdomain: company.subdomain
                     }
                 };
                 // Ensure an indestructible Staff/Employee representation exists in employees for downstream legacy joins
@@ -264,13 +317,24 @@ app.post('/api/v1/employees/login', express_1.default.json(), async (req, res) =
                             _id: companyIdStr,
                             id: companyIdStr,
                             name: companyName,
-                            companyName: companyName
+                            companyName: companyName,
+                            subdomain: targetCompany?.subdomain
                         }
                     };
                 }
             }
             if (!authenticatedUser || !targetCompany) {
                 return res.status(401).json({ success: false, message: 'User not found in Capyngen Ecosystem' });
+            }
+            // Multi-tenant Subdomain Isolation Enforcement (Standalone DB mode)
+            if (targetSubdomainTenant) {
+                const userCompId = (targetCompany._id || targetCompany.id || authenticatedUser.companyId || '').toString();
+                if (userCompId !== targetSubdomainTenant._id.toString()) {
+                    return res.status(403).json({
+                        success: false,
+                        message: `Access Denied: Your account (${rawEmail}) is not authorized for workspace "${targetSubdomainTenant.companyName || requestedSubdomain}". Please log in at your assigned organization URL.`
+                    });
+                }
             }
             const secret = process.env.ACCESS_TOKEN_SECRET || 'esdjAF8ZphD/gj14SlF35Ej97NL/C5PIQphWvzKYLzsX8l2QEMs1PQAXPTsugLIO';
             const token = jsonwebtoken_1.default.sign({

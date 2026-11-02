@@ -64,6 +64,41 @@ const verifyCapyngenToken = async (req, res, next) => {
         req.org = {
             _id: resolvedCompanyId
         };
+        // Multi-tenant Subdomain Isolation Enforcement:
+        // If request originates from a tenant subdomain (e.g. honda.books.orinite.com),
+        // ensure the authenticated token strictly belongs to that tenant!
+        let requestSubdomain = req.headers['x-subdomain'] || '';
+        if (!requestSubdomain) {
+            const origin = req.headers.origin || req.headers.referer || '';
+            if (origin) {
+                try {
+                    const host = new URL(origin).hostname.toLowerCase();
+                    const parts = host.split('.');
+                    if (parts.length >= 3 && !['www', 'api', 'admin', 'app', 'localhost', 'books', 'billing', 'inventory'].includes(parts[0])) {
+                        requestSubdomain = parts[0];
+                    }
+                }
+                catch (e) { }
+            }
+        }
+        if (!requestSubdomain && req.headers.host) {
+            const cleanHost = (req.headers.host || '').split(':')[0].toLowerCase();
+            const parts = cleanHost.split('.');
+            if (parts.length >= 3 && !['www', 'api', 'admin', 'app', 'localhost', 'books', 'billing', 'inventory'].includes(parts[0])) {
+                requestSubdomain = parts[0];
+            }
+        }
+        if (requestSubdomain) {
+            const targetTenant = await mongoose_1.default.connection.collection('companyprofiles').findOne({
+                subdomain: { $regex: new RegExp(`^${requestSubdomain}$`, 'i') }
+            });
+            if (targetTenant && targetTenant._id.toString() !== resolvedCompanyId) {
+                return res.status(403).json({
+                    success: false,
+                    message: `Tenant Isolation Violation: Active session belongs to a different workspace. Please switch to ${targetTenant.companyName || requestSubdomain} workspace.`
+                });
+            }
+        }
         next();
     }
     catch (err) {

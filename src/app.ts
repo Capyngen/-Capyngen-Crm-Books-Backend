@@ -173,9 +173,48 @@ const hrmsProxy = createProxyMiddleware({
   changeOrigin: true,
 });
 
+export const extractSubdomainFromReq = (req: any): string | null => {
+  const explicit = req.body?.subdomain || req.headers['x-subdomain'];
+  if (explicit && typeof explicit === 'string' && explicit.trim()) {
+    const clean = explicit.trim().toLowerCase();
+    if (!['www', 'api', 'admin', 'app', 'localhost', 'books', 'billing', 'inventory'].includes(clean)) {
+      return clean;
+    }
+  }
+  const origin = (req.headers.origin as string) || (req.headers.referer as string);
+  if (origin && typeof origin === 'string') {
+    try {
+      const parsed = new URL(origin);
+      const host = parsed.hostname.toLowerCase();
+      const parts = host.split('.');
+      if (parts.length >= 3 && !['www', 'api', 'admin', 'app', 'localhost', 'books', 'billing', 'inventory'].includes(parts[0])) {
+        return parts[0];
+      }
+    } catch (e) {}
+  }
+  const hostHeader = (req.headers.host as string) || '';
+  if (hostHeader) {
+    const cleanHost = hostHeader.split(':')[0].toLowerCase();
+    const parts = cleanHost.split('.');
+    if (parts.length >= 3 && !['www', 'api', 'admin', 'app', 'localhost', 'books', 'billing', 'inventory'].includes(parts[0])) {
+      return parts[0];
+    }
+  }
+  return null;
+};
 
 // Intercept login to extract token from cookie and send it in JSON body
 app.post('/api/v1/employees/login', express.json(), async (req, res) => {
+    const requestedSubdomain = extractSubdomainFromReq(req);
+    let targetSubdomainTenant: any = null;
+    if (requestedSubdomain) {
+        try {
+            targetSubdomainTenant = await mongoose.connection.collection('companyprofiles').findOne({
+                subdomain: { $regex: new RegExp(`^${requestedSubdomain}$`, 'i') }
+            });
+        } catch (e) {}
+    }
+
     try {
         const response = await fetch(hrmsBackendUrl + '/api/v1/employees/login', { 
             method: 'POST', 
@@ -200,6 +239,17 @@ app.post('/api/v1/employees/login', express.json(), async (req, res) => {
         
         if (token) {
             data.token = token;
+        }
+
+        // Multi-tenant Subdomain Isolation Enforcement (Proxy mode)
+        if (targetSubdomainTenant && data?.user) {
+            const userCompId = (data.user.companyId || data.user.company?._id || data.user.company?.id || '').toString();
+            if (userCompId && userCompId !== targetSubdomainTenant._id.toString()) {
+                return res.status(403).json({
+                    success: false,
+                    message: `Access Denied: Your account is not authorized for workspace "${targetSubdomainTenant.companyName || requestedSubdomain}". Please log in at your assigned organization URL.`
+                });
+            }
         }
         
         res.status(response.status).json(data);
@@ -243,7 +293,8 @@ app.post('/api/v1/employees/login', express.json(), async (req, res) => {
                         _id: companyIdStr,
                         id: companyIdStr,
                         name: companyName,
-                        companyName: companyName
+                        companyName: companyName,
+                        subdomain: company.subdomain
                     }
                 };
 
@@ -291,7 +342,8 @@ app.post('/api/v1/employees/login', express.json(), async (req, res) => {
                             _id: companyIdStr,
                             id: companyIdStr,
                             name: companyName,
-                            companyName: companyName
+                            companyName: companyName,
+                            subdomain: targetCompany?.subdomain
                         }
                     };
                 }
@@ -299,6 +351,17 @@ app.post('/api/v1/employees/login', express.json(), async (req, res) => {
 
             if (!authenticatedUser || !targetCompany) {
                 return res.status(401).json({ success: false, message: 'User not found in Capyngen Ecosystem' });
+            }
+
+            // Multi-tenant Subdomain Isolation Enforcement (Standalone DB mode)
+            if (targetSubdomainTenant) {
+                const userCompId = (targetCompany._id || targetCompany.id || authenticatedUser.companyId || '').toString();
+                if (userCompId !== targetSubdomainTenant._id.toString()) {
+                    return res.status(403).json({
+                        success: false,
+                        message: `Access Denied: Your account (${rawEmail}) is not authorized for workspace "${targetSubdomainTenant.companyName || requestedSubdomain}". Please log in at your assigned organization URL.`
+                    });
+                }
             }
 
             const secret = process.env.ACCESS_TOKEN_SECRET || 'esdjAF8ZphD/gj14SlF35Ej97NL/C5PIQphWvzKYLzsX8l2QEMs1PQAXPTsugLIO';
