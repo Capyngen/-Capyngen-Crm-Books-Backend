@@ -1,6 +1,7 @@
 import { AdvancedReportsService } from '../services/advancedReportsService';
 import mongoose from 'mongoose';
 import { Request, Response, NextFunction } from 'express';
+import jwt from 'jsonwebtoken';
 import LedgerEntry from '../models/LedgerEntry';
 import Invoice from '../../billing/models/Invoice';
 import Bill from '../../inventory/models/Bill';
@@ -101,6 +102,19 @@ export const resolveTargetCompany = async (req: Request) => {
   if (queryCompanyId && mongoose.Types.ObjectId.isValid(queryCompanyId)) {
     const comp = await db.collection('companyprofiles').findOne({ _id: new mongoose.Types.ObjectId(queryCompanyId) });
     if (comp) return comp;
+  }
+
+  // 5. Check Authorization Bearer JWT token
+  const authHeader = req.headers.authorization;
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    try {
+      const decoded: any = jwt.decode(authHeader.substring(7));
+      const tokenCompanyId = decoded?.companyId || decoded?.company?._id || decoded?.orgId;
+      if (tokenCompanyId && mongoose.Types.ObjectId.isValid(tokenCompanyId)) {
+        const comp = await db.collection('companyprofiles').findOne({ _id: new mongoose.Types.ObjectId(tokenCompanyId) });
+        if (comp) return comp;
+      }
+    } catch {}
   }
 
   return null;
