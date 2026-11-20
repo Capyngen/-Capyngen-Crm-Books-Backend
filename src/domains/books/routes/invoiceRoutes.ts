@@ -7,7 +7,8 @@ import {
   deleteInvoice
 ,
   consolidateInvoices,
-  analyzeRisk
+  analyzeRisk,
+  sendInvoiceEmail
 } from '../../billing/controllers/invoiceController';
 
 const router = express.Router();
@@ -15,6 +16,8 @@ const router = express.Router();
 router.route('/')
   .post(createInvoice)
   .get(getInvoices);
+
+router.post('/:id/send-email', sendInvoiceEmail);
 
 router.route('/:id')
   .get(getInvoiceById)
