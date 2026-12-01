@@ -1,7 +1,14 @@
 import { requestContextMiddleware } from './core/middlewares/requestContext';
 import express from 'express';
 import { createProxyMiddleware } from 'http-proxy-middleware';
-import { requireEntitlement, requireModule } from './core/middlewares/entitlements';
+import {
+  requireEntitlement,
+  requireModule,
+  resolveHost,
+  extractSubdomainFromHost,
+  normalizeEntitlementProduct,
+  getMergedFinanceEntitlements,
+} from './core/middlewares/entitlements';
 
 
 
@@ -483,12 +490,19 @@ app.get(['/api/v1/books/me', '/v1/books/me'], async (req: any, res: any) => {
         let orgIdObj = null;
         try { orgIdObj = new mongoose.Types.ObjectId(orgId); } catch(e) {}
 
-        let subscription = (orgIdObj ? await mongoose.connection.collection('subscriptions').findOne({ companyId: orgIdObj }) : null) || 
+        const company = await mongoose.connection.collection('companyprofiles').findOne({
+            $or: [
+                ...(orgIdObj ? [{ _id: orgIdObj }] : []),
+                { _id: orgId }
+            ]
+        });
+
+        let subscription: any = (orgIdObj ? await mongoose.connection.collection('subscriptions').findOne({ companyId: orgIdObj }) : null) || 
                            (orgIdObj ? await mongoose.connection.collection('subscriptions').findOne({ orgId: orgIdObj }) : null) ||
                            await mongoose.connection.collection('subscriptions').findOne({ companyId: orgId }) || 
                            await mongoose.connection.collection('subscriptions').findOne({ orgId: orgId });
 
-        let plan = null;
+        let plan: any = null;
         if (subscription && subscription.planId) {
             let planIdObj = null;
             try { planIdObj = new mongoose.Types.ObjectId(subscription.planId); } catch(e) {}
@@ -496,11 +510,59 @@ app.get(['/api/v1/books/me', '/v1/books/me'], async (req: any, res: any) => {
                    await mongoose.connection.collection('plans').findOne({ _id: subscription.planId });
         }
 
+        // Sync normalized modules, features, and activeProducts from Orinite Entitlements API
+        let entitlements = req.tenant || null;
+        try {
+            const resolvedHost = resolveHost(req);
+            const extracted = extractSubdomainFromHost(resolvedHost);
+            const headerSub = typeof req.headers['x-subdomain'] === 'string' ? req.headers['x-subdomain'].trim().toLowerCase() : null;
+            const subdomain = extracted.subdomain ||
+                (headerSub && !['localhost', '127.0.0.1', 'api', 'admin', 'www', 'books', 'billing', 'inventory'].includes(headerSub) ? headerSub : null) ||
+                company?.subdomain ||
+                null;
+            const rawProduct = (req.headers['x-app-target'] as string) || (req.headers['x-product'] as string) || extracted.product || 'accounts';
+            const currentProduct = normalizeEntitlementProduct(rawProduct);
+
+            if (subdomain && !['dev', 'localhost'].includes(subdomain)) {
+                const merged = await getMergedFinanceEntitlements(subdomain, currentProduct);
+                if (merged.current) {
+                    entitlements = merged.current;
+                    if (merged.status === 200 && merged.current.entitled) {
+                        plan = {
+                            ...(plan || { name: merged.current.subscription?.planName || 'Active Plan' }),
+                            modules: merged.modules.length > 0 ? merged.modules : (plan?.modules || []),
+                            featureKeys: merged.features.length > 0 ? merged.features : (plan?.featureKeys || []),
+                        };
+                        subscription = {
+                            ...(subscription || {}),
+                            status: merged.current.subscription?.status || subscription?.status,
+                            accessLocked: Boolean(merged.current.subscription?.locked),
+                            activeProducts: merged.products.length > 0 ? merged.products : (subscription?.activeProducts || company?.activeProducts || []),
+                        };
+                    } else if (merged.status === 403) {
+                        subscription = {
+                            ...(subscription || {}),
+                            status: merged.current.subscription?.status || subscription?.status,
+                            accessLocked: true,
+                            activeProducts: merged.products.length > 0 ? merged.products : (subscription?.activeProducts || company?.activeProducts || []),
+                        };
+                        plan = {
+                            ...(plan || {}),
+                            modules: [],
+                            featureKeys: [],
+                        };
+                    }
+                }
+            }
+        } catch (entErr: any) {
+            console.warn('[Entitlements] /books/me fallback to DB plan:', entErr?.message || entErr);
+        }
+
         const dataObj = {
             subscription: subscription || null,
             plan: plan || null,
             role: req.user?.role || 'Admin',
-            entitlements: req.tenant || null
+            entitlements
         };
 
         return res.json({

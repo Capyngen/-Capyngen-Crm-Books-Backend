@@ -126,11 +126,36 @@ const requireBooksSubscription = async (req, res, next) => {
     }
 };
 exports.requireBooksSubscription = requireBooksSubscription;
+const FEATURE_KEY_EQUIVALENTS = {
+    'accounts-items-directory': ['accounts-items-list', 'accounts-items-directory'],
+    'accounts-items-list': ['accounts-items-list', 'accounts-items-directory'],
+    'accounts-items-inventory-adjustments': ['accounts-inventory-adjustments', 'accounts-inventory-inventory-adjustments', 'accounts-items-inventory-adjustments'],
+    'accounts-inventory-inventory-adjustments': ['accounts-inventory-adjustments', 'accounts-inventory-inventory-adjustments', 'accounts-items-inventory-adjustments'],
+    'accounts-inventory-adjustments': ['accounts-inventory-adjustments', 'accounts-inventory-inventory-adjustments', 'accounts-items-inventory-adjustments'],
+    'billing-sales-customers': ['billing-customers', 'billing-sales-customers'],
+    'billing-customers': ['billing-customers', 'billing-sales-customers'],
+    'billing-payments-payments-received': ['billing-payments-received', 'billing-payments-payments-received'],
+    'billing-payments-received': ['billing-payments-received', 'billing-payments-payments-received'],
+    'billing-expenses-expenses-list': ['billing-expenses-list', 'billing-expenses-expenses-list'],
+    'billing-expenses-list': ['billing-expenses-list', 'billing-expenses-expenses-list'],
+    'billing-expenses-recurring-expenses': ['billing-expenses-recurring', 'billing-expenses-recurring-expenses'],
+    'billing-expenses-recurring': ['billing-expenses-recurring', 'billing-expenses-recurring-expenses'],
+};
 const requireFeature = (requiredFeature) => {
     return async (req, res, next) => {
         try {
             if (process.env.NODE_ENV === 'development')
                 return next();
+            const candidates = FEATURE_KEY_EQUIVALENTS[requiredFeature] || [requiredFeature];
+            // Check live Entitlements attached by requireEntitlement middleware first
+            const tenantFeatures = req.tenant?.features || [];
+            if (tenantFeatures.length > 0) {
+                if (tenantFeatures.includes('*') ||
+                    tenantFeatures.includes('all') ||
+                    candidates.some((k) => tenantFeatures.includes(k))) {
+                    return next();
+                }
+            }
             const orgId = req.org?._id;
             if (!orgId)
                 return res.status(401).json({ success: false, message: 'Missing Organization context' });
@@ -198,7 +223,7 @@ const requireFeature = (requiredFeature) => {
                 return next();
             }
             const featureKeys = plan.featureKeys || [];
-            if (featureKeys.includes('*') || featureKeys.includes('all') || featureKeys.includes(requiredFeature)) {
+            if (featureKeys.includes('*') || featureKeys.includes('all') || candidates.some((k) => featureKeys.includes(k))) {
                 return next();
             }
             return res.status(403).json({

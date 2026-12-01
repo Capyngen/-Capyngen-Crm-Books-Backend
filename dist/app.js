@@ -7,6 +7,7 @@ exports.extractSubdomainFromReq = void 0;
 const requestContext_1 = require("./core/middlewares/requestContext");
 const express_1 = __importDefault(require("express"));
 const http_proxy_middleware_1 = require("http-proxy-middleware");
+const entitlements_1 = require("./core/middlewares/entitlements");
 const dotenv_1 = __importDefault(require("dotenv"));
 const hrmsAuth_1 = require("./core/middlewares/hrmsAuth");
 const cors_1 = __importDefault(require("cors"));
@@ -427,6 +428,13 @@ app.post(['/api/v1/auth/spinny-login', '/api/v1/auth/dev-login'], express_1.defa
         res.status(500).json({ success: false, message: err.message });
     }
 });
+// Workspace Entitlement endpoint for Finance frontends (Books, Billing, Inventory)
+app.get(['/api/me/workspace', '/api/v1/workspace/entitlements'], entitlements_1.requireEntitlement, (req, res) => {
+    return res.json({
+        success: true,
+        data: req.tenant || null
+    });
+});
 app.get(['/api/v1/books/me', '/v1/books/me'], async (req, res) => {
     try {
         const orgId = req.org?._id || req.headers['x-org-id'] || req.headers['x-company-id'];
@@ -438,6 +446,12 @@ app.get(['/api/v1/books/me', '/v1/books/me'], async (req, res) => {
             orgIdObj = new mongoose_1.default.Types.ObjectId(orgId);
         }
         catch (e) { }
+        const company = await mongoose_1.default.connection.collection('companyprofiles').findOne({
+            $or: [
+                ...(orgIdObj ? [{ _id: orgIdObj }] : []),
+                { _id: orgId }
+            ]
+        });
         let subscription = (orgIdObj ? await mongoose_1.default.connection.collection('subscriptions').findOne({ companyId: orgIdObj }) : null) ||
             (orgIdObj ? await mongoose_1.default.connection.collection('subscriptions').findOne({ orgId: orgIdObj }) : null) ||
             await mongoose_1.default.connection.collection('subscriptions').findOne({ companyId: orgId }) ||
@@ -452,10 +466,59 @@ app.get(['/api/v1/books/me', '/v1/books/me'], async (req, res) => {
             plan = (planIdObj ? await mongoose_1.default.connection.collection('plans').findOne({ _id: planIdObj }) : null) ||
                 await mongoose_1.default.connection.collection('plans').findOne({ _id: subscription.planId });
         }
+        // Sync normalized modules, features, and activeProducts from Orinite Entitlements API
+        let entitlements = req.tenant || null;
+        try {
+            const resolvedHost = (0, entitlements_1.resolveHost)(req);
+            const extracted = (0, entitlements_1.extractSubdomainFromHost)(resolvedHost);
+            const headerSub = typeof req.headers['x-subdomain'] === 'string' ? req.headers['x-subdomain'].trim().toLowerCase() : null;
+            const subdomain = extracted.subdomain ||
+                (headerSub && !['localhost', '127.0.0.1', 'api', 'admin', 'www', 'books', 'billing', 'inventory'].includes(headerSub) ? headerSub : null) ||
+                company?.subdomain ||
+                null;
+            const rawProduct = req.headers['x-app-target'] || req.headers['x-product'] || extracted.product || 'accounts';
+            const currentProduct = (0, entitlements_1.normalizeEntitlementProduct)(rawProduct);
+            if (subdomain && !['dev', 'localhost'].includes(subdomain)) {
+                const merged = await (0, entitlements_1.getMergedFinanceEntitlements)(subdomain, currentProduct);
+                if (merged.current) {
+                    entitlements = merged.current;
+                    if (merged.status === 200 && merged.current.entitled) {
+                        plan = {
+                            ...(plan || { name: merged.current.subscription?.planName || 'Active Plan' }),
+                            modules: merged.modules.length > 0 ? merged.modules : (plan?.modules || []),
+                            featureKeys: merged.features.length > 0 ? merged.features : (plan?.featureKeys || []),
+                        };
+                        subscription = {
+                            ...(subscription || {}),
+                            status: merged.current.subscription?.status || subscription?.status,
+                            accessLocked: Boolean(merged.current.subscription?.locked),
+                            activeProducts: merged.products.length > 0 ? merged.products : (subscription?.activeProducts || company?.activeProducts || []),
+                        };
+                    }
+                    else if (merged.status === 403) {
+                        subscription = {
+                            ...(subscription || {}),
+                            status: merged.current.subscription?.status || subscription?.status,
+                            accessLocked: true,
+                            activeProducts: merged.products.length > 0 ? merged.products : (subscription?.activeProducts || company?.activeProducts || []),
+                        };
+                        plan = {
+                            ...(plan || {}),
+                            modules: [],
+                            featureKeys: [],
+                        };
+                    }
+                }
+            }
+        }
+        catch (entErr) {
+            console.warn('[Entitlements] /books/me fallback to DB plan:', entErr?.message || entErr);
+        }
         const dataObj = {
             subscription: subscription || null,
             plan: plan || null,
-            role: req.user?.role || 'Admin'
+            role: req.user?.role || 'Admin',
+            entitlements
         };
         return res.json({
             success: true,
@@ -540,7 +603,8 @@ app.get('/api/v1/books/debug-me', hrmsAuth_1.verifyCapyngenToken, async (req, re
     }
 });
 app.use('/api/v1/books/public-test', require('./domains/books/routes/testRoutes').default);
-app.use('/api/v1/books', hrmsAuth_1.verifyCapyngenToken, hrmsAuth_1.requireBooksSubscription);
+app.use('/api/v1/books', entitlements_1.requireEntitlement, hrmsAuth_1.verifyCapyngenToken, hrmsAuth_1.requireBooksSubscription);
+app.use(['/api/v1/billing', '/api/v1/inventory'], entitlements_1.requireEntitlement);
 app.use('/api/v1/books/items', (0, hrmsAuth_1.requireFeature)('accounts-items-directory'), itemRoutes_2.default);
 app.use('/api/v1/books/inventory-adjustments', (0, hrmsAuth_1.requireFeature)('accounts-items-inventory-adjustments'), inventoryAdjustmentRoutes_1.default);
 app.use(['/api/v1/books/sales/customers', '/api/v1/books/customers'], (0, hrmsAuth_1.requireFeature)('accounts-sales-customers'), customerRoutes_2.default);
