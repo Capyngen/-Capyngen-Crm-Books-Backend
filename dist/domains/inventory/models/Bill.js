@@ -83,7 +83,8 @@ const BillSchema = new mongoose_1.Schema({
         default: 'Approved'
     },
     rejectionReason: { type: String },
-    createdBy: { type: String }
+    createdBy: { type: String },
+    source: { type: String, enum: ['books', 'billing', 'inventory', 'pos', 'system'], default: 'books', index: true }
 }, { timestamps: true, optimisticConcurrency: true });
 BillSchema.index({ orgId: 1, billNumber: 1 }, { unique: true });
 BillSchema.pre('save', async function () {

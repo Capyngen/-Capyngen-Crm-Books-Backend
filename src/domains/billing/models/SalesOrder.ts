@@ -40,6 +40,7 @@ export interface ISalesOrder extends Document {
   notes?: string;
   terms?: string;
   createdBy: string;
+  source?: 'books' | 'billing' | 'inventory' | 'pos' | 'system';
   // Enterprise Features
   fulfillmentStatus?: 'Unfulfilled' | 'PartiallyFulfilled' | 'Fulfilled';
   backorderOf?: mongoose.Types.ObjectId;
@@ -93,6 +94,7 @@ const SalesOrderSchema = new Schema<ISalesOrder>({
   notes: { type: String },
   terms: { type: String },
   createdBy: { type: String, default: 'system' },
+  source: { type: String, enum: ['books', 'billing', 'inventory', 'pos', 'system'], default: 'books', index: true },
   fulfillmentStatus: { type: String, enum: ['Unfulfilled', 'PartiallyFulfilled', 'Fulfilled'], default: 'Unfulfilled' },
   backorderOf: { type: Schema.Types.ObjectId, ref: 'SalesOrder' }
 }, { timestamps: true });

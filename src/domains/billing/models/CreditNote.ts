@@ -35,6 +35,7 @@ export interface ICreditNote extends Document {
   terms?: string;
   attachments?: string[];
   createdBy: string;
+  source?: 'books' | 'billing' | 'inventory' | 'pos' | 'system';
 }
 
 const CreditNoteSchema = new Schema<ICreditNote>({
@@ -75,6 +76,7 @@ const CreditNoteSchema = new Schema<ICreditNote>({
   notes: { type: String },
   terms: { type: String },
   attachments: [{ type: String }],
+  source: { type: String, enum: ['books', 'billing', 'inventory', 'pos', 'system'], default: 'books', index: true },
   createdBy: { type: String, default: 'system' }
 }, { timestamps: true, optimisticConcurrency: true });
 

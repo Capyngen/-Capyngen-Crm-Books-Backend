@@ -33,6 +33,7 @@ export interface IRecurringInvoice extends Document {
   notes?: string;
   terms?: string;
   createdBy: string;
+  source?: 'books' | 'billing' | 'inventory' | 'pos' | 'system';
 }
 
 const RecurringInvoiceItemSchema = new Schema({
@@ -78,7 +79,8 @@ const RecurringInvoiceSchema = new Schema<IRecurringInvoice>({
   
   notes: { type: String },
   terms: { type: String },
-  createdBy: { type: String, default: 'system' }
+  createdBy: { type: String, default: 'system' },
+  source: { type: String, enum: ['books', 'billing', 'inventory', 'pos', 'system'], default: 'billing', index: true }
 }, { timestamps: true, strict: false });
 
 const RecurringInvoiceModel = mongoose.models.RecurringInvoice || mongoose.model<IRecurringInvoice>('RecurringInvoice', RecurringInvoiceSchema, 'recurringinvoices');

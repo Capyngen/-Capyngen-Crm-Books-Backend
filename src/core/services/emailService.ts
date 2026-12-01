@@ -15,7 +15,7 @@ export interface InvoiceEmailOptions {
 }
 
 class EmailService {
-  private transporter: nodemailer.Transporter | null = null;
+  private transporter: any = null;
 
   constructor() {
     this.initTransporter();

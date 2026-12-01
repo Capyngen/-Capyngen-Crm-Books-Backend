@@ -72,6 +72,7 @@ const DeliveryChallanSchema = new mongoose_1.Schema({
     notes: { type: String },
     terms: { type: String },
     attachments: [{ type: String }],
-    createdBy: { type: String, default: 'system' }
+    createdBy: { type: String, default: 'system' },
+    source: { type: String, enum: ['books', 'billing', 'inventory', 'pos', 'system'], default: 'inventory', index: true }
 }, { timestamps: true });
 exports.default = mongoose_1.default.model('DeliveryChallan', DeliveryChallanSchema);

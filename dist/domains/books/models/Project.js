@@ -63,7 +63,8 @@ const BooksProjectSchema = new mongoose_1.Schema({
     users: [ProjectUserSchema],
     tasks: [ProjectTaskSchema],
     watchlist: { type: Boolean, default: false },
-    status: { type: String, enum: ['Active', 'Inactive', 'Completed', 'Pending'], default: 'Active' }
+    status: { type: String, enum: ['Active', 'Inactive', 'Completed', 'Pending'], default: 'Active' },
+    source: { type: String, enum: ['books', 'billing', 'inventory', 'pos', 'system'], default: 'books', index: true }
 }, { timestamps: true });
 exports.BooksProject = mongoose_1.default.models.BooksProject || mongoose_1.default.model('BooksProject', BooksProjectSchema, 'projects');
 if (!mongoose_1.default.models.Project) {

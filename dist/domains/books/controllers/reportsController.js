@@ -6,6 +6,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.getProfitByItem = exports.getSalesSummaryByDate = exports.getSalesBySalesPerson = exports.getMovementOfEquity = exports.getBusinessPerformanceRatios = exports.getHorizontalBS = exports.getHorizontalPL = exports.getCashFlow = exports.getBalanceSheet = exports.getPayrollDrilldownReport = exports.getProfitAndLoss = exports.getDetailedGeneralLedger = exports.getAccountTypeSummary = exports.getAccountTransactions = exports.getDayBook = exports.getJournalReport = exports.getGeneralLedger = exports.getTrialBalance = exports.checkPayrollAccess = exports.extractOrgId = exports.resolveTargetCompany = exports.getLiveForexRate = void 0;
 const advancedReportsService_1 = require("../services/advancedReportsService");
 const mongoose_1 = __importDefault(require("mongoose"));
+const jsonwebtoken_1 = __importDefault(require("jsonwebtoken"));
 const LedgerEntry_1 = __importDefault(require("../models/LedgerEntry"));
 const Invoice_1 = __importDefault(require("../../billing/models/Invoice"));
 const Bill_1 = __importDefault(require("../../inventory/models/Bill"));
@@ -104,6 +105,20 @@ const resolveTargetCompany = async (req) => {
         const comp = await db.collection('companyprofiles').findOne({ _id: new mongoose_1.default.Types.ObjectId(queryCompanyId) });
         if (comp)
             return comp;
+    }
+    // 5. Check Authorization Bearer JWT token
+    const authHeader = req.headers.authorization;
+    if (authHeader && authHeader.startsWith('Bearer ')) {
+        try {
+            const decoded = jsonwebtoken_1.default.decode(authHeader.substring(7));
+            const tokenCompanyId = decoded?.companyId || decoded?.company?._id || decoded?.orgId;
+            if (tokenCompanyId && mongoose_1.default.Types.ObjectId.isValid(tokenCompanyId)) {
+                const comp = await db.collection('companyprofiles').findOne({ _id: new mongoose_1.default.Types.ObjectId(tokenCompanyId) });
+                if (comp)
+                    return comp;
+            }
+        }
+        catch { }
     }
     return null;
 };

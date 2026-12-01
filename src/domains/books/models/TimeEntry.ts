@@ -15,6 +15,7 @@ export interface ITimeEntry extends Document {
   billingRate?: number;
   status: 'Unbilled' | 'Invoiced' | 'Billed';
   invoiceId?: mongoose.Types.ObjectId | string;
+  source?: 'books' | 'billing' | 'inventory' | 'pos' | 'system';
 }
 
 const TimeEntrySchema = new Schema({
@@ -33,7 +34,8 @@ const TimeEntrySchema = new Schema({
   costRate: { type: Number, default: 0 },
   billingRate: { type: Number, default: 0 },
   status: { type: String, default: 'Unbilled' },
-  invoiceId: { type: Schema.Types.ObjectId, ref: 'Invoice' }
+  invoiceId: { type: Schema.Types.ObjectId, ref: 'Invoice' },
+  source: { type: String, enum: ['books', 'billing', 'inventory', 'pos', 'system'], default: 'books', index: true }
 }, { timestamps: true, strict: false });
 
 const TimeEntryModel = mongoose.models.TimeEntry || mongoose.model<ITimeEntry>('TimeEntry', TimeEntrySchema, 'timeentries');

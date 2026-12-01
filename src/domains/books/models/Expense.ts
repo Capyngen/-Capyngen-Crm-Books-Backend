@@ -39,6 +39,7 @@ export interface IExpense extends Document {
   paidThrough?: string;
   currency?: string;
   createdBy?: string;
+  source?: 'books' | 'billing' | 'inventory' | 'pos' | 'system';
   createdAt: Date;
   updatedAt: Date;
 }
@@ -87,7 +88,8 @@ const ExpenseSchema = new Schema({
   bulkBatchId: { type: String },
   paidThrough: { type: String },
   currency: { type: String, default: 'INR' },
-  createdBy: { type: String }
+  createdBy: { type: String },
+  source: { type: String, enum: ['books', 'billing', 'inventory', 'pos', 'system'], default: 'books', index: true }
 }, { timestamps: true });
 
 const ExpenseModel = mongoose.models.Expense || mongoose.model<IExpense>('Expense', ExpenseSchema, 'expenses');

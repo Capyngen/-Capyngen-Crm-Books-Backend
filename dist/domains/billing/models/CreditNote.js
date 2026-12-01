@@ -69,6 +69,7 @@ const CreditNoteSchema = new mongoose_1.Schema({
     notes: { type: String },
     terms: { type: String },
     attachments: [{ type: String }],
+    source: { type: String, enum: ['books', 'billing', 'inventory', 'pos', 'system'], default: 'books', index: true },
     createdBy: { type: String, default: 'system' }
 }, { timestamps: true, optimisticConcurrency: true });
 CreditNoteSchema.index({ orgId: 1, creditNoteNumber: 1 }, { unique: true });

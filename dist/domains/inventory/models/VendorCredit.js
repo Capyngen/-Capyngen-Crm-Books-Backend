@@ -55,6 +55,7 @@ const VendorCreditSchema = new mongoose_1.Schema({
     subTotal: { type: Number, required: true },
     totalAmount: { type: Number, required: true },
     remainingCredits: { type: Number, default: 0 },
+    source: { type: String, enum: ['books', 'billing', 'inventory', 'pos', 'system'], default: 'books', index: true },
     status: { type: String, enum: ['Draft', 'Open', 'Closed', 'Void'], default: 'Open' },
     refunds: [{
             date: { type: Date, required: true },

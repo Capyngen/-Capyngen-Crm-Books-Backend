@@ -16,6 +16,7 @@ export interface IRecurringExpense extends Document {
   status: 'Active' | 'Paused' | 'Stopped' | 'Expired';
   currency: string;
   createdBy?: string;
+  source?: 'books' | 'billing' | 'inventory' | 'pos' | 'system';
   createdAt: Date;
   updatedAt: Date;
 }
@@ -39,7 +40,8 @@ const RecurringExpenseSchema = new Schema({
     default: 'Active'
   },
   currency: { type: String, default: 'INR' },
-  createdBy: { type: String }
+  createdBy: { type: String },
+  source: { type: String, enum: ['books', 'billing', 'inventory', 'pos', 'system'], default: 'books', index: true }
 }, { timestamps: true });
 
 const RecurringExpenseModel = mongoose.models.RecurringExpense || mongoose.model<IRecurringExpense>('RecurringExpense', RecurringExpenseSchema, 'recurringexpenses');

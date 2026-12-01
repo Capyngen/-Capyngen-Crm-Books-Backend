@@ -102,6 +102,7 @@ const InvoiceSchema = new mongoose_1.Schema({
     notes: { type: String },
     terms: { type: String },
     createdBy: { type: String, default: 'system' },
+    source: { type: String, enum: ['books', 'billing', 'inventory', 'pos', 'system'], default: 'books', index: true },
     invoiceType: { type: String, enum: ['Standard', 'Proforma', 'Retainer', 'Consolidated'], default: 'Standard' },
     milestoneId: { type: mongoose_1.Schema.Types.ObjectId, ref: 'ProjectMilestone' },
     consolidatedFrom: [{ type: mongoose_1.Schema.Types.ObjectId, ref: 'Invoice' }]

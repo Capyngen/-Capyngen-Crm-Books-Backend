@@ -44,6 +44,7 @@ export interface IPurchaseOrder extends Document {
   status: 'Draft' | 'Issued' | 'Billed' | 'Cancelled';
   currency: string;
   createdBy?: string;
+  source?: 'books' | 'billing' | 'inventory' | 'pos' | 'system';
   createdAt: Date;
   updatedAt: Date;
 }
@@ -91,7 +92,8 @@ const PurchaseOrderSchema = new Schema({
     default: 'Issued'
   },
   currency: { type: String, default: 'INR' },
-  createdBy: { type: String }
+  createdBy: { type: String },
+  source: { type: String, enum: ['books', 'billing', 'inventory', 'pos', 'system'], default: 'books', index: true }
 }, { timestamps: true });
 
 const PurchaseOrderModel = mongoose.models.PurchaseOrder || mongoose.model<IPurchaseOrder>('PurchaseOrder', PurchaseOrderSchema, 'purchaseorders');

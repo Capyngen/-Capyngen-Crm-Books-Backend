@@ -53,7 +53,8 @@ const RecurringExpenseSchema = new mongoose_1.Schema({
         default: 'Active'
     },
     currency: { type: String, default: 'INR' },
-    createdBy: { type: String }
+    createdBy: { type: String },
+    source: { type: String, enum: ['books', 'billing', 'inventory', 'pos', 'system'], default: 'books', index: true }
 }, { timestamps: true });
 const RecurringExpenseModel = mongoose_1.default.models.RecurringExpense || mongoose_1.default.model('RecurringExpense', RecurringExpenseSchema, 'recurringexpenses');
 if (!mongoose_1.default.models.BooksRecurringExpense) {

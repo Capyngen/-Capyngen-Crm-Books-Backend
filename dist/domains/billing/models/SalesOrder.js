@@ -79,6 +79,7 @@ const SalesOrderSchema = new mongoose_1.Schema({
     notes: { type: String },
     terms: { type: String },
     createdBy: { type: String, default: 'system' },
+    source: { type: String, enum: ['books', 'billing', 'inventory', 'pos', 'system'], default: 'books', index: true },
     fulfillmentStatus: { type: String, enum: ['Unfulfilled', 'PartiallyFulfilled', 'Fulfilled'], default: 'Unfulfilled' },
     backorderOf: { type: mongoose_1.Schema.Types.ObjectId, ref: 'SalesOrder' }
 }, { timestamps: true });

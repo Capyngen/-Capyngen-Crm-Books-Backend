@@ -77,7 +77,8 @@ const PurchaseOrderSchema = new mongoose_1.Schema({
         default: 'Issued'
     },
     currency: { type: String, default: 'INR' },
-    createdBy: { type: String }
+    createdBy: { type: String },
+    source: { type: String, enum: ['books', 'billing', 'inventory', 'pos', 'system'], default: 'books', index: true }
 }, { timestamps: true });
 const PurchaseOrderModel = mongoose_1.default.models.PurchaseOrder || mongoose_1.default.model('PurchaseOrder', PurchaseOrderSchema, 'purchaseorders');
 if (!mongoose_1.default.models.BooksPurchaseOrder) {

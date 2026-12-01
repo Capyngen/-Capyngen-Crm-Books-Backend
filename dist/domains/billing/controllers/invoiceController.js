@@ -36,7 +36,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.analyzeRisk = exports.consolidateInvoices = exports.deleteInvoice = exports.updateInvoice = exports.getInvoiceById = exports.getInvoices = exports.createInvoice = void 0;
+exports.sendInvoiceEmail = exports.analyzeRisk = exports.consolidateInvoices = exports.deleteInvoice = exports.updateInvoice = exports.getInvoiceById = exports.getInvoices = exports.createInvoice = void 0;
 const context_1 = require("../../../context");
 const ledgerService_1 = require("../../books/services/ledgerService");
 const PostingEngine_1 = require("../../books/services/PostingEngine");
@@ -300,3 +300,55 @@ const analyzeRisk = async (req, res) => {
     }
 };
 exports.analyzeRisk = analyzeRisk;
+const sendInvoiceEmail = async (req, res) => {
+    try {
+        const tenantFilter = (0, tenantFilter_1.buildTenantFilter)(req);
+        const invoice = await Invoice_1.default.findOne({ _id: req.params.id, ...tenantFilter }).populate('customer').populate('items.item');
+        if (!invoice) {
+            return res.status(404).json({ success: false, message: 'Invoice not found' });
+        }
+        const cust = invoice.customer;
+        const recipientEmail = req.body.to || cust?.email;
+        if (!recipientEmail) {
+            return res.status(400).json({ success: false, message: 'No recipient email specified and customer has no email on file' });
+        }
+        const { emailService } = await Promise.resolve().then(() => __importStar(require('../../../core/services/emailService')));
+        const baseUrl = process.env.FRONTEND_URL || 'https://spinny.books.orinite.com';
+        const result = await emailService.sendInvoiceEmail({
+            to: recipientEmail,
+            customerName: cust?.displayName || cust?.name || 'Valued Customer',
+            invoiceNumber: invoice.invoiceNumber,
+            invoiceDate: invoice.invoiceDate,
+            dueDate: invoice.dueDate,
+            totalAmount: Number(invoice.total || 0),
+            balanceDue: Number(invoice.balanceDue ?? invoice.total ?? 0),
+            currency: invoice.currency || 'INR',
+            portalUrl: `${baseUrl}/portal/invoices/pay/${invoice._id}`,
+            items: (invoice.items || []).map((li) => ({
+                name: li.item?.name || li.description || 'Line Item',
+                quantity: li.quantity || 1,
+                rate: li.rate || 0,
+                amount: li.amount || 0
+            }))
+        });
+        if (result.success) {
+            if (invoice.status === 'Draft') {
+                invoice.status = 'Sent';
+            }
+            invoice.dispatchStatus = 'Sent';
+            await invoice.save();
+            return res.status(200).json({
+                success: true,
+                message: `Invoice email successfully dispatched to ${recipientEmail}`,
+                messageId: result.messageId
+            });
+        }
+        else {
+            return res.status(500).json({ success: false, message: result.error || 'Failed to dispatch email' });
+        }
+    }
+    catch (error) {
+        res.status(500).json({ success: false, message: error?.message || 'Internal server error while sending email' });
+    }
+};
+exports.sendInvoiceEmail = sendInvoiceEmail;

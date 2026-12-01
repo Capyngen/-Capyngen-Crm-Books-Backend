@@ -70,6 +70,7 @@ const PaymentReceivedSchema = new mongoose_1.Schema({
         enum: ['Unused', 'Partially Used', 'Closed'],
         default: 'Unused'
     },
+    source: { type: String, enum: ['books', 'billing', 'inventory', 'pos', 'system'], default: 'books', index: true },
     createdBy: { type: String, default: 'system' }
 }, { timestamps: true, optimisticConcurrency: true });
 exports.default = mongoose_1.default.models.PaymentReceived || mongoose_1.default.model('PaymentReceived', PaymentReceivedSchema, 'paymentsreceived');

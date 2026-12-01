@@ -116,6 +116,7 @@ const VendorSchema = new mongoose_1.Schema({
     payables: { type: Number, default: 0 },
     unusedCredits: { type: Number, default: 0 },
     createdBy: { type: String },
+    source: { type: String, enum: ['books', 'billing', 'inventory', 'pos', 'system'], default: 'books', index: true },
     isActive: { type: Boolean, default: true }
 }, { timestamps: true, strict: false });
 const VendorModel = mongoose_1.default.models.BooksVendor || mongoose_1.default.model('BooksVendor', VendorSchema, 'vendors');

@@ -58,6 +58,7 @@ export interface IInvoice extends Document {
   notes?: string;
   terms?: string;
   createdBy: string;
+  source?: 'books' | 'billing' | 'inventory' | 'pos' | 'system';
   // Enterprise Features
   invoiceType?: 'Standard' | 'Proforma' | 'Retainer' | 'Consolidated';
   milestoneId?: mongoose.Types.ObjectId;
@@ -133,6 +134,7 @@ const InvoiceSchema = new Schema<IInvoice>({
   notes: { type: String },
   terms: { type: String },
   createdBy: { type: String, default: 'system' },
+  source: { type: String, enum: ['books', 'billing', 'inventory', 'pos', 'system'], default: 'books', index: true },
   invoiceType: { type: String, enum: ['Standard', 'Proforma', 'Retainer', 'Consolidated'], default: 'Standard' },
   milestoneId: { type: Schema.Types.ObjectId, ref: 'ProjectMilestone' },
   consolidatedFrom: [{ type: Schema.Types.ObjectId, ref: 'Invoice' }]

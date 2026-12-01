@@ -45,6 +45,7 @@ export interface IBill extends Document {
   status: 'Draft' | 'Pending Approval' | 'Open' | 'Partially Paid' | 'Paid' | 'Void';
   approvalStatus?: 'Draft' | 'Pending' | 'Approved' | 'Rejected';
   rejectionReason?: string;
+  source?: 'books' | 'billing' | 'inventory' | 'pos' | 'system';
   createdBy?: string;
   createdAt: Date;
   updatedAt: Date;
@@ -100,7 +101,8 @@ const BillSchema = new Schema({
     default: 'Approved'
   },
   rejectionReason: { type: String },
-  createdBy: { type: String }
+  createdBy: { type: String },
+  source: { type: String, enum: ['books', 'billing', 'inventory', 'pos', 'system'], default: 'books', index: true }
 }, { timestamps: true, optimisticConcurrency: true });
 
 BillSchema.index({ orgId: 1, billNumber: 1 }, { unique: true });

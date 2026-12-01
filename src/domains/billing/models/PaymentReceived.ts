@@ -37,6 +37,7 @@ export interface IPaymentReceived extends Document {
   
   status: 'Unused' | 'Partially Used' | 'Closed';
   createdBy: string;
+  source?: 'books' | 'billing' | 'inventory' | 'pos' | 'system';
 }
 
 const PaymentReceivedSchema = new Schema<IPaymentReceived>({
@@ -80,6 +81,7 @@ const PaymentReceivedSchema = new Schema<IPaymentReceived>({
     enum: ['Unused', 'Partially Used', 'Closed'],
     default: 'Unused'
   },
+  source: { type: String, enum: ['books', 'billing', 'inventory', 'pos', 'system'], default: 'books', index: true },
   createdBy: { type: String, default: 'system' }
 }, { timestamps: true, optimisticConcurrency: true });
 

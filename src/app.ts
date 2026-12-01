@@ -1,6 +1,7 @@
 import { requestContextMiddleware } from './core/middlewares/requestContext';
 import express from 'express';
 import { createProxyMiddleware } from 'http-proxy-middleware';
+import { requireEntitlement, requireModule } from './core/middlewares/entitlements';
 
 
 
@@ -127,6 +128,8 @@ app.use(cors({
     'x-org-id',
     'x-user-id',
     'x-subdomain',
+    'x-app-target',
+    'x-product',
     'X-Requested-With',
     'Accept',
     'Origin',
@@ -463,6 +466,14 @@ app.post(['/api/v1/auth/spinny-login', '/api/v1/auth/dev-login'], express.json()
     }
 });
 
+// Workspace Entitlement endpoint for Finance frontends (Books, Billing, Inventory)
+app.get(['/api/me/workspace', '/api/v1/workspace/entitlements'], requireEntitlement, (req: any, res: any) => {
+    return res.json({
+        success: true,
+        data: req.tenant || null
+    });
+});
+
 app.get(['/api/v1/books/me', '/v1/books/me'], async (req: any, res: any) => {
     try {
         const orgId = req.org?._id || req.headers['x-org-id'] || req.headers['x-company-id'];
@@ -475,8 +486,7 @@ app.get(['/api/v1/books/me', '/v1/books/me'], async (req: any, res: any) => {
         let subscription = (orgIdObj ? await mongoose.connection.collection('subscriptions').findOne({ companyId: orgIdObj }) : null) || 
                            (orgIdObj ? await mongoose.connection.collection('subscriptions').findOne({ orgId: orgIdObj }) : null) ||
                            await mongoose.connection.collection('subscriptions').findOne({ companyId: orgId }) || 
-                           await mongoose.connection.collection('subscriptions').findOne({ orgId: orgId }) ||
-                           await mongoose.connection.collection('subscriptions').findOne({ _id: new mongoose.Types.ObjectId('6ad9adbe309299119a95a05f') });
+                           await mongoose.connection.collection('subscriptions').findOne({ orgId: orgId });
 
         let plan = null;
         if (subscription && subscription.planId) {
@@ -485,20 +495,12 @@ app.get(['/api/v1/books/me', '/v1/books/me'], async (req: any, res: any) => {
             plan = (planIdObj ? await mongoose.connection.collection('plans').findOne({ _id: planIdObj }) : null) ||
                    await mongoose.connection.collection('plans').findOne({ _id: subscription.planId });
         }
-        if (!plan) {
-            plan = await mongoose.connection.collection('plans').findOne({ name: 'Enterprise' }) ||
-                   await mongoose.connection.collection('plans').findOne({ _id: new mongoose.Types.ObjectId('6a9aab2b37f115525a01b0dc') });
-        }
 
         const dataObj = {
-            subscription: subscription || {
-                status: 'active',
-                isFreePlan: false,
-                billingCycle: 'annual',
-                plan
-            },
-            plan,
-            role: req.user?.role || 'Admin'
+            subscription: subscription || null,
+            plan: plan || null,
+            role: req.user?.role || 'Admin',
+            entitlements: req.tenant || null
         };
 
         return res.json({
@@ -514,6 +516,28 @@ app.get(['/api/v1/books/me', '/v1/books/me'], async (req: any, res: any) => {
 app.use(requestContextMiddleware);
 app.use(express.json());
 app.use(apiContract);
+
+// Auto-detect Domain Source (Books, Billing, Inventory) for Cross-Product Data Integrity
+// Sets req.body.source safely without altering business logic or overriding explicit source
+app.use((req, res, next) => {
+  try {
+    if (req.body && typeof req.body === 'object' && !Array.isArray(req.body) && !req.body.source) {
+      const url = req.originalUrl || req.url || '';
+      const headerProduct = ((req.headers['x-app-target'] || req.headers['x-product']) as string || '').toLowerCase();
+
+      if (headerProduct === 'billing' || url.includes('/api/v1/billing')) {
+        req.body.source = 'billing';
+      } else if (headerProduct === 'inventory' || url.includes('/api/v1/inventory')) {
+        req.body.source = 'inventory';
+      } else if (headerProduct === 'books' || url.includes('/api/v1/books')) {
+        req.body.source = 'books';
+      }
+    }
+  } catch (err) {
+    // Fail-safe: Zero blocking on any API call
+  }
+  next();
+});
 
 // Core public/authentication and context-backed organization/RBAC routes.
 app.use('/api/v1/organizations', verifyCapyngenToken, loadRbacContext, orgRoutes);
@@ -566,7 +590,8 @@ app.get('/api/v1/books/debug-me', verifyCapyngenToken, async (req: any, res: any
     }
   });
 app.use('/api/v1/books/public-test', require('./domains/books/routes/testRoutes').default);
-app.use('/api/v1/books', verifyCapyngenToken, requireBooksSubscription);
+app.use('/api/v1/books', requireEntitlement, verifyCapyngenToken, requireBooksSubscription);
+app.use(['/api/v1/billing', '/api/v1/inventory'], requireEntitlement);
 app.use('/api/v1/books/items', requireFeature('accounts-items-directory'), booksItemRoutes);
 app.use('/api/v1/books/inventory-adjustments', requireFeature('accounts-items-inventory-adjustments'), booksInventoryAdjustmentRoutes);
 app.use(['/api/v1/books/sales/customers', '/api/v1/books/customers'], requireFeature('accounts-sales-customers'), customerRoutes);

@@ -9,6 +9,7 @@ const router = express_1.default.Router();
 router.route('/')
     .post(invoiceController_1.createInvoice)
     .get(invoiceController_1.getInvoices);
+router.post('/:id/send-email', invoiceController_1.sendInvoiceEmail);
 router.route('/:id')
     .get(invoiceController_1.getInvoiceById)
     .put(invoiceController_1.updateInvoice)

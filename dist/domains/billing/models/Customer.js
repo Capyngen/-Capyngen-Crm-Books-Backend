@@ -96,6 +96,7 @@ const CustomerSchema = new mongoose_1.Schema({
     receivables: { type: Number, default: 0 },
     unusedCredits: { type: Number, default: 0 },
     createdBy: { type: String },
+    source: { type: String, enum: ['books', 'billing', 'inventory', 'pos', 'crm', 'system'], default: 'books', index: true },
     isActive: { type: Boolean, default: true },
     parentCustomerId: { type: String },
     creditLimit: { type: Number, default: 0 },

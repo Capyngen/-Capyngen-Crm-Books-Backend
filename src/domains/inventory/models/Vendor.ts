@@ -79,6 +79,7 @@ export interface IVendor extends Document {
   payables: number;
   unusedCredits: number;
   createdBy?: string;
+  source?: 'books' | 'billing' | 'inventory' | 'pos' | 'system';
   createdAt: Date;
   updatedAt: Date;
 }
@@ -168,6 +169,7 @@ const VendorSchema = new Schema({
   payables: { type: Number, default: 0 },
   unusedCredits: { type: Number, default: 0 },
   createdBy: { type: String },
+  source: { type: String, enum: ['books', 'billing', 'inventory', 'pos', 'system'], default: 'books', index: true },
   isActive: { type: Boolean, default: true }
 }, { timestamps: true, strict: false });
 

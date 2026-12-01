@@ -94,6 +94,7 @@ export interface IItem extends Document {
   description?: string;
   stock: number;
   createdBy?: string;
+  source?: 'books' | 'billing' | 'inventory' | 'pos' | 'system';
   isActive?: boolean;
   createdAt: Date;
   updatedAt: Date;
@@ -201,6 +202,7 @@ const ItemSchema: Schema = new Schema({
   description: { type: String, default: '' },
   stock: { type: Number, default: 0 },
   createdBy: { type: String, default: 'piyushsharma12452' },
+  source: { type: String, enum: ['books', 'billing', 'inventory', 'pos', 'system'], default: 'inventory', index: true },
   isActive: { type: Boolean, default: true }
 }, { timestamps: true, strict: false });
 

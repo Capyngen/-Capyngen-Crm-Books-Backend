@@ -27,6 +27,7 @@ export interface IBooksProject extends Document {
   tasks: IProjectTask[];
   watchlist: boolean;
   status: 'Active' | 'Inactive' | 'Completed' | 'Pending';
+  source?: 'books' | 'billing' | 'inventory' | 'pos' | 'system';
   createdAt: Date;
   updatedAt: Date;
 }
@@ -62,7 +63,8 @@ const BooksProjectSchema = new Schema<IBooksProject>(
     users: [ProjectUserSchema],
     tasks: [ProjectTaskSchema],
     watchlist: { type: Boolean, default: false },
-    status: { type: String, enum: ['Active', 'Inactive', 'Completed', 'Pending'], default: 'Active' }
+    status: { type: String, enum: ['Active', 'Inactive', 'Completed', 'Pending'], default: 'Active' },
+    source: { type: String, enum: ['books', 'billing', 'inventory', 'pos', 'system'], default: 'books', index: true }
   },
   { timestamps: true }
 );

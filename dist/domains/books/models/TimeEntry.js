@@ -50,7 +50,8 @@ const TimeEntrySchema = new mongoose_1.Schema({
     costRate: { type: Number, default: 0 },
     billingRate: { type: Number, default: 0 },
     status: { type: String, default: 'Unbilled' },
-    invoiceId: { type: mongoose_1.Schema.Types.ObjectId, ref: 'Invoice' }
+    invoiceId: { type: mongoose_1.Schema.Types.ObjectId, ref: 'Invoice' },
+    source: { type: String, enum: ['books', 'billing', 'inventory', 'pos', 'system'], default: 'books', index: true }
 }, { timestamps: true, strict: false });
 const TimeEntryModel = mongoose_1.default.models.TimeEntry || mongoose_1.default.model('TimeEntry', TimeEntrySchema, 'timeentries');
 exports.default = TimeEntryModel;

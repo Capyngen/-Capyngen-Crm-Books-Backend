@@ -32,6 +32,7 @@ export interface IDeliveryChallan extends Document {
   terms?: string;
   attachments?: string[];
   createdBy: string;
+  source?: 'books' | 'billing' | 'inventory' | 'pos' | 'system';
 }
 
 const DeliveryChallanItemSchema = new Schema({
@@ -75,7 +76,8 @@ const DeliveryChallanSchema = new Schema<IDeliveryChallan>({
   notes: { type: String },
   terms: { type: String },
   attachments: [{ type: String }],
-  createdBy: { type: String, default: 'system' }
+  createdBy: { type: String, default: 'system' },
+  source: { type: String, enum: ['books', 'billing', 'inventory', 'pos', 'system'], default: 'inventory', index: true }
 }, { timestamps: true });
 
 export default mongoose.model<IDeliveryChallan>('DeliveryChallan', DeliveryChallanSchema);

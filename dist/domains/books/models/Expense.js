@@ -76,7 +76,8 @@ const ExpenseSchema = new mongoose_1.Schema({
     bulkBatchId: { type: String },
     paidThrough: { type: String },
     currency: { type: String, default: 'INR' },
-    createdBy: { type: String }
+    createdBy: { type: String },
+    source: { type: String, enum: ['books', 'billing', 'inventory', 'pos', 'system'], default: 'books', index: true }
 }, { timestamps: true });
 const ExpenseModel = mongoose_1.default.models.Expense || mongoose_1.default.model('Expense', ExpenseSchema, 'expenses');
 if (!mongoose_1.default.models.BooksExpense) {

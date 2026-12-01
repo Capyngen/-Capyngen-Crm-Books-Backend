@@ -73,7 +73,8 @@ const RecurringInvoiceSchema = new mongoose_1.Schema({
     attachments: [{ type: String }],
     notes: { type: String },
     terms: { type: String },
-    createdBy: { type: String, default: 'system' }
+    createdBy: { type: String, default: 'system' },
+    source: { type: String, enum: ['books', 'billing', 'inventory', 'pos', 'system'], default: 'billing', index: true }
 }, { timestamps: true, strict: false });
 const RecurringInvoiceModel = mongoose_1.default.models.RecurringInvoice || mongoose_1.default.model('RecurringInvoice', RecurringInvoiceSchema, 'recurringinvoices');
 exports.default = RecurringInvoiceModel;

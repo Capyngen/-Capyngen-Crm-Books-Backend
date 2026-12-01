@@ -134,6 +134,7 @@ const ItemSchema = new mongoose_1.Schema({
     description: { type: String, default: '' },
     stock: { type: Number, default: 0 },
     createdBy: { type: String, default: 'piyushsharma12452' },
+    source: { type: String, enum: ['books', 'billing', 'inventory', 'pos', 'system'], default: 'inventory', index: true },
     isActive: { type: Boolean, default: true }
 }, { timestamps: true, strict: false });
 const ProductModel = mongoose_1.default.models.Product || mongoose_1.default.model('Product', ItemSchema, 'products');

@@ -99,6 +99,7 @@ const QuoteSchema = new mongoose_1.Schema({
     notes: { type: String },
     terms: { type: String },
     createdBy: { type: String, default: 'system' },
+    source: { type: String, enum: ['books', 'billing', 'inventory', 'pos', 'system'], default: 'books', index: true },
     version: { type: Number, default: 1 },
     parentQuoteId: { type: mongoose_1.Schema.Types.ObjectId, ref: 'Quote' },
     eSignature: {

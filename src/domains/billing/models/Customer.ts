@@ -69,6 +69,7 @@ export interface ICustomer extends Document {
   receivables?: number;
   unusedCredits?: number;
   createdBy?: string;
+  source?: 'books' | 'billing' | 'inventory' | 'pos' | 'crm' | 'system';
   isActive?: boolean;
   // Enterprise Features
   parentCustomerId?: string;
@@ -142,6 +143,7 @@ const CustomerSchema: Schema = new Schema({
   receivables: { type: Number, default: 0 },
   unusedCredits: { type: Number, default: 0 },
   createdBy: { type: String },
+  source: { type: String, enum: ['books', 'billing', 'inventory', 'pos', 'crm', 'system'], default: 'books', index: true },
   isActive: { type: Boolean, default: true },
   parentCustomerId: { type: String },
   creditLimit: { type: Number, default: 0 },
