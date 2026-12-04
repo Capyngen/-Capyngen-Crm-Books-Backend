@@ -119,8 +119,14 @@ export const getRules = async (req: Request, res: Response, next: NextFunction) 
  */
 export const updateRule = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const { orgId } = await resolveAuthContext(req);
+    const { orgId, user, userRole } = await resolveAuthContext(req);
     if (!orgId) return res.status(400).json({ success: false, message: 'Missing orgId' });
+
+    const roleName = String(user?.role || userRole || '').toLowerCase();
+    const isAllowedAdmin = Boolean(user?.isWorkspaceOwner || user?.isAdmin || roleName.includes('admin') || roleName.includes('owner'));
+    if (!isAllowedAdmin) {
+      return res.status(403).json({ success: false, message: 'Forbidden: Only workspace Admin/Owner can modify approval rules' });
+    }
 
     const module = req.params.module as string;
     const {
@@ -211,7 +217,8 @@ export const getDocumentApprovalStatus = async (req: Request, res: Response, nex
 export const getDocumentTimeline = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { orgId: rawOrgId, user, userRole } = await resolveAuthContext(req);
-    const orgId = rawOrgId || '6aa797278d301b4735f1d322';
+    const orgId = rawOrgId;
+    if (!orgId) return res.status(401).json({ success: false, message: 'Missing organization context' });
     const orgObjId = mongoose.isValidObjectId(orgId) ? new mongoose.Types.ObjectId(orgId) : null;
     const module = (req.params.module as string || '').toLowerCase();
     const documentId = req.params.documentId as string;
@@ -675,7 +682,7 @@ export const getDocumentTimeline = async (req: Request, res: Response, next: Nex
 
       timeline.push({
         action: postActionTitle,
-        actorName: 'Capyngen Automated Workflow',
+        actorName: 'Automated ERP Workflow',
         role: 'System Automation',
         timestamp: tPostAction,
         comments: postActionComment,

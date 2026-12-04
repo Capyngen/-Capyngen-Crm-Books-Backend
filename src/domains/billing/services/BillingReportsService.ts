@@ -8,23 +8,14 @@ import CreditNote from '../models/CreditNote';
 import Expense from '../../books/models/Expense';
 import TimeEntryModel from '../../books/models/TimeEntry';
 import { BooksProject } from '../../books/models/Project';
+import { buildTenantFilter } from '../../../core/utils/tenantFilter';
 
 export class BillingReportsService {
   /**
-   * Resilient multi-tenant filter supporting both ObjectId and string orgId / companyId.
+   * Fail-closed multi-tenant filter supporting both ObjectId and string orgId / companyId.
    */
   static getOrgFilter(orgId: string | undefined): any {
-    if (!orgId || orgId === 'SYSTEM') return {};
-    const isObjectId = mongoose.Types.ObjectId.isValid(orgId);
-    const orgObjId = isObjectId ? new mongoose.Types.ObjectId(orgId) : orgId;
-    return {
-      $or: [
-        { orgId: orgId },
-        { orgId: orgObjId },
-        { companyId: orgId },
-        { companyId: orgObjId }
-      ]
-    };
+    return buildTenantFilter(orgId);
   }
 
   // ==========================================

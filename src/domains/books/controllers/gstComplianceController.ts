@@ -1,8 +1,11 @@
 import { Request, Response } from 'express';
 import { GstComplianceService } from '../services/GstComplianceService';
+import { resolveStrictOrgId } from '../../../core/utils/tenantFilter';
 
 const getOrgId = (req: any): string => {
-  return String(req.org?._id || req.headers?.['x-org-id'] || 'default-org');
+  const orgId = resolveStrictOrgId(req);
+  if (!orgId) throw Object.assign(new Error('Unauthorized: Organization context is required'), { statusCode: 401 });
+  return orgId;
 };
 
 export const getGSTR1 = async (req: Request, res: Response) => {

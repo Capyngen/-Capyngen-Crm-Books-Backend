@@ -88,7 +88,7 @@ const PurchaseOrderSchema = new Schema({
   terms: { type: String },
   status: { 
     type: String, 
-    enum: ['Draft', 'Issued', 'Billed', 'Cancelled'],
+    enum: ['Draft', 'Issued', 'Partially Received', 'Received', 'Billed', 'Cancelled'],
     default: 'Issued'
   },
   currency: { type: String, default: 'INR' },

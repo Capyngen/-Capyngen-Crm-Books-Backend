@@ -1,7 +1,6 @@
-import { requestContext } from '../../../context';
 import { Request, Response } from 'express';
 import Plan from '../models/Plan';
-import { buildTenantFilter } from '../../../core/utils/tenantFilter';
+import { buildTenantFilter, resolveStrictOrgId, scopedIdFilter } from '../../../core/utils/tenantFilter';
 
 export const getPlans = async (req: Request, res: Response) => {
   try {
@@ -16,11 +15,7 @@ export const getPlans = async (req: Request, res: Response) => {
 
 export const getPlanById = async (req: Request, res: Response) => {
   try {
-    const tenantFilter = buildTenantFilter(req);
-    let plan = await Plan.findOne({ _id: req.params.id, ...tenantFilter }).lean();
-    if (!plan) {
-      plan = await Plan.findById(req.params.id).lean();
-    }
+    const plan = await Plan.findOne(scopedIdFilter(String(req.params.id), req)).lean();
     if (!plan) return res.status(404).json({ success: false, message: 'Plan not found' });
     res.status(200).json({ success: true, data: plan });
   } catch (error: any) {
@@ -30,7 +25,15 @@ export const getPlanById = async (req: Request, res: Response) => {
 
 export const createPlan = async (req: Request, res: Response) => {
   try {
-    const payload = { ...req.body };
+    const orgId = resolveStrictOrgId(req);
+    if (!orgId) {
+      return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+    }
+    const payload = {
+      ...req.body,
+      orgId,
+      companyId: orgId,
+    };
 
     const plan = new Plan(payload);
     await plan.save();
@@ -42,7 +45,11 @@ export const createPlan = async (req: Request, res: Response) => {
 
 export const updatePlan = async (req: Request, res: Response) => {
   try {
-    const plan = await Plan.findOneAndUpdate({ _id: req.params.id, companyId: (req as any).org?._id || requestContext.getStore()?.orgId || { $exists: true } }, req.body, { new: true, runValidators: true });
+    const plan = await Plan.findOneAndUpdate(
+      scopedIdFilter(String(req.params.id), req),
+      req.body,
+      { new: true, runValidators: true }
+    );
     if (!plan) return res.status(404).json({ success: false, message: 'Plan not found' });
     res.status(200).json({ success: true, data: plan });
   } catch (error: any) {
@@ -52,7 +59,7 @@ export const updatePlan = async (req: Request, res: Response) => {
 
 export const deletePlan = async (req: Request, res: Response) => {
   try {
-    const plan = await Plan.findOneAndDelete({ _id: req.params.id, companyId: (req as any).org?._id || requestContext.getStore()?.orgId || { $exists: true } });
+    const plan = await Plan.findOneAndDelete(scopedIdFilter(String(req.params.id), req));
     if (!plan) return res.status(404).json({ success: false, message: 'Plan not found' });
     res.status(200).json({ success: true, data: {} });
   } catch (error: any) {

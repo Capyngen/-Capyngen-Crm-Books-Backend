@@ -74,7 +74,7 @@ const ApprovalHistorySchema = new Schema({
 }, { _id: false });
 
 const EmployeeExpenseClaimSchema = new Schema({
-  claimNumber: { type: String, required: true, unique: true },
+  claimNumber: { type: String, required: true },
   orgId: { type: String, required: true, index: true },
   companyId: { type: String, index: true },
   employeeId: { type: Schema.Types.ObjectId, ref: 'Employee', required: true, index: true },
@@ -104,5 +104,7 @@ const EmployeeExpenseClaimSchema = new Schema({
   reimbursementReference: { type: String },
   notes: { type: String }
 }, { timestamps: true });
+
+EmployeeExpenseClaimSchema.index({ orgId: 1, claimNumber: 1 }, { unique: true });
 
 export default mongoose.models.EmployeeExpenseClaim || mongoose.model<IEmployeeExpenseClaim>('EmployeeExpenseClaim', EmployeeExpenseClaimSchema);

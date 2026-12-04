@@ -4,13 +4,13 @@ import Item from '../models/Item';
 import { InventoryBOMService } from '../services/InventoryBOMService';
 import { ChartOfAccount } from '../../books/models/ChartOfAccount';
 import { LedgerService } from '../../books/services/ledgerService';
-import { requestContext } from '../../../context';
+import { buildTenantFilter, resolveStrictOrgId, scopedIdFilter } from '../../../core/utils/tenantFilter';
 
 export const getWorkOrders = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const orgId = (req as any).org?._id?.toString() || requestContext.getStore()?.orgId || (req.body?.orgId || (req.headers?.['x-org-id'] as string) || '6aa797278d301b4735f1d322');
-    const filter = orgId ? { $or: [{ companyId: orgId }, { orgId }] } : {};
-    const docs = await WorkOrder.find(filter)
+    const orgId = resolveStrictOrgId(req);
+    if (!orgId) return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+    const docs = await WorkOrder.find(buildTenantFilter(orgId))
       .populate('itemId', 'name sku unit purchaseRate salesRate')
       .populate('routingId', 'name')
       .populate('targetWarehouseId', 'name code')
@@ -22,10 +22,9 @@ export const getWorkOrders = async (req: Request, res: Response, next: NextFunct
 
 export const getWorkOrderById = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const orgId = (req as any).org?._id?.toString() || requestContext.getStore()?.orgId || (req.body?.orgId || (req.headers?.['x-org-id'] as string) || '6aa797278d301b4735f1d322');
-    const filter: any = { _id: req.params.id };
-    if (orgId) filter.$or = [{ companyId: orgId }, { orgId }];
-    const doc = await WorkOrder.findOne(filter)
+    const orgId = resolveStrictOrgId(req);
+    if (!orgId) return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+    const doc = await WorkOrder.findOne(scopedIdFilter(String(req.params.id), orgId))
       .populate('itemId', 'name sku unit purchaseRate salesRate bom')
       .populate('routingId', 'name operations')
       .populate('targetWarehouseId', 'name code')
@@ -37,11 +36,12 @@ export const getWorkOrderById = async (req: Request, res: Response, next: NextFu
 
 export const createWorkOrder = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const orgId = (req as any).org?._id?.toString() || requestContext.getStore()?.orgId || (req.body?.orgId || (req.headers?.['x-org-id'] as string) || '6aa797278d301b4735f1d322');
+    const orgId = resolveStrictOrgId(req);
+    if (!orgId) return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
 
     let workOrderNumber = req.body.workOrderNumber;
     if (!workOrderNumber) {
-      const count = await WorkOrder.countDocuments({ $or: [{ orgId }, { companyId: orgId }] });
+      const count = await WorkOrder.countDocuments(buildTenantFilter(orgId));
       workOrderNumber = `WO-${String(count + 1).padStart(5, '0')}`;
     }
 
@@ -59,10 +59,13 @@ export const createWorkOrder = async (req: Request, res: Response, next: NextFun
 
 export const updateWorkOrder = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const orgId = (req as any).org?._id?.toString() || requestContext.getStore()?.orgId || (req.body?.orgId || (req.headers?.['x-org-id'] as string) || '6aa797278d301b4735f1d322');
-    const filter: any = { _id: req.params.id };
-    if (orgId) filter.$or = [{ companyId: orgId }, { orgId }];
-    const doc = await WorkOrder.findOneAndUpdate(filter, req.body, { new: true, runValidators: true });
+    const orgId = resolveStrictOrgId(req);
+    if (!orgId) return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+    const doc = await WorkOrder.findOneAndUpdate(
+      scopedIdFilter(String(req.params.id), orgId),
+      { ...req.body, orgId, companyId: orgId },
+      { new: true, runValidators: true }
+    );
     if (!doc) return res.status(404).json({ success: false, message: 'Work Order not found' });
     res.status(200).json({ success: true, data: doc });
   } catch (error) { next(error); }
@@ -70,10 +73,9 @@ export const updateWorkOrder = async (req: Request, res: Response, next: NextFun
 
 export const deleteWorkOrder = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const orgId = (req as any).org?._id?.toString() || requestContext.getStore()?.orgId || (req.body?.orgId || (req.headers?.['x-org-id'] as string) || '6aa797278d301b4735f1d322');
-    const filter: any = { _id: req.params.id };
-    if (orgId) filter.$or = [{ companyId: orgId }, { orgId }];
-    const doc = await WorkOrder.findOneAndDelete(filter);
+    const orgId = resolveStrictOrgId(req);
+    if (!orgId) return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+    const doc = await WorkOrder.findOneAndDelete(scopedIdFilter(String(req.params.id), orgId));
     if (!doc) return res.status(404).json({ success: false, message: 'Work Order not found' });
     res.status(200).json({ success: true, data: {} });
   } catch (error) { next(error); }
@@ -83,11 +85,10 @@ export const deleteWorkOrder = async (req: Request, res: Response, next: NextFun
 // @route   POST /api/v1/books/inventory/work-orders/:id/complete
 export const completeWorkOrder = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const orgId = (req as any).org?._id?.toString() || requestContext.getStore()?.orgId || 'default-org';
-    const filter: any = { _id: req.params.id };
-    if (orgId) filter.$or = [{ companyId: orgId }, { orgId }];
+    const orgId = resolveStrictOrgId(req);
+    if (!orgId) return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
 
-    const order = await WorkOrder.findOne(filter);
+    const order = await WorkOrder.findOne(scopedIdFilter(String(req.params.id), orgId));
     if (!order) return res.status(404).json({ success: false, message: 'Work Order not found' });
 
     if (order.status === 'Completed') {

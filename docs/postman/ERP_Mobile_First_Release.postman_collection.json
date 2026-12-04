@@ -1,0 +1,494 @@
+{
+  "info": {
+    "name": "Orinite ERP Mobile — First Release Flows",
+    "_postman_id": "b7f9c1a0-0002-4e20-9000-000000000002",
+    "description": "Code-verified Postman Collection for Books, Inventory & Billing native mobile apps (aligned with commit f5908fae).",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [{ "key": "token", "value": "{{jwtToken}}", "type": "string" }]
+  },
+  "item": [
+    {
+      "name": "01 - Auth & Workspace Bootstrap",
+      "item": [
+        {
+          "name": "1. Login (HRMS / Standalone DB)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const json = pm.response.json();",
+                  "const tok = json.token || (json.data && json.data.token);",
+                  "const user = json.user || (json.data && json.data.user);",
+                  "if (tok) pm.environment.set('jwtToken', tok);",
+                  "if (user && user.company) {",
+                  "  pm.environment.set('orgId', user.company._id || user.company.id || '');",
+                  "  if (user.company.subdomain) pm.environment.set('subdomain', user.company.subdomain);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "x-subdomain", "value": "{{subdomain}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{email}}\",\n  \"password\": \"{{password}}\",\n  \"subdomain\": \"{{subdomain}}\"\n}"
+            },
+            "url": { "raw": "{{baseUrl}}/api/v1/employees/login", "host": ["{{baseUrl}}"], "path": ["api", "v1", "employees", "login"] }
+          }
+        },
+        {
+          "name": "2. List Organizations & Effective RBAC Permissions",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "x-subdomain", "value": "{{subdomain}}" },
+              { "key": "x-org-id", "value": "{{orgId}}" }
+            ],
+            "url": { "raw": "{{baseUrl}}/api/v1/organizations", "host": ["{{baseUrl}}"], "path": ["api", "v1", "organizations"] }
+          }
+        },
+        {
+          "name": "3. Workspace Entitlements (Send x-product per App)",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "x-subdomain", "value": "{{subdomain}}" },
+              { "key": "x-product", "value": "{{product}}" }
+            ],
+            "url": { "raw": "{{baseUrl}}/api/v1/workspace/entitlements", "host": ["{{baseUrl}}"], "path": ["api", "v1", "workspace", "entitlements"] }
+          }
+        },
+        {
+          "name": "4. Unified Finance Plan & Modules (/books/me)",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "x-org-id", "value": "{{orgId}}" },
+              { "key": "x-subdomain", "value": "{{subdomain}}" },
+              { "key": "x-product", "value": "{{product}}" },
+              { "key": "x-app-target", "value": "{{product}}" }
+            ],
+            "url": { "raw": "{{baseUrl}}/api/v1/books/me", "host": ["{{baseUrl}}"], "path": ["api", "v1", "books", "me"] }
+          }
+        },
+        {
+          "name": "5. Upload Attachment (S3)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "x-subdomain", "value": "{{subdomain}}" },
+              { "key": "x-org-id", "value": "{{orgId}}" }
+            ],
+            "body": {
+              "mode": "formdata",
+              "formdata": [{ "key": "file", "type": "file", "src": "" }]
+            },
+            "url": { "raw": "{{baseUrl}}/api/v1/upload", "host": ["{{baseUrl}}"], "path": ["api", "v1", "upload"] }
+          }
+        }
+      ]
+    },
+    {
+      "name": "02 - Shared Master Data (Books App)",
+      "item": [
+        {
+          "name": "List Customers",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "x-subdomain", "value": "{{subdomain}}" },
+              { "key": "x-product", "value": "books" },
+              { "key": "x-app-target", "value": "books" },
+              { "key": "x-org-id", "value": "{{orgId}}" }
+            ],
+            "url": { "raw": "{{baseUrl}}/api/v1/books/sales/customers?page=1&limit=25", "host": ["{{baseUrl}}"], "path": ["api", "v1", "books", "sales", "customers"], "query": [{ "key": "page", "value": "1" }, { "key": "limit", "value": "25" }] }
+          }
+        },
+        {
+          "name": "Create Customer",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["const d = pm.response.json().data; if (d && d._id) pm.environment.set('customerId', d._id);"] } }],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "x-subdomain", "value": "{{subdomain}}" },
+              { "key": "x-product", "value": "books" },
+              { "key": "x-app-target", "value": "books" },
+              { "key": "x-org-id", "value": "{{orgId}}" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n  \"name\": \"Mobile Test Customer\",\n  \"email\": \"cust-test@example.com\",\n  \"currency\": \"INR\"\n}" },
+            "url": { "raw": "{{baseUrl}}/api/v1/books/sales/customers", "host": ["{{baseUrl}}"], "path": ["api", "v1", "books", "sales", "customers"] }
+          }
+        },
+        {
+          "name": "Create Item (Goods)",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["const d = pm.response.json().data; if (d && d._id) pm.environment.set('itemId', d._id);"] } }],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "x-subdomain", "value": "{{subdomain}}" },
+              { "key": "x-product", "value": "books" },
+              { "key": "x-app-target", "value": "books" },
+              { "key": "x-org-id", "value": "{{orgId}}" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n  \"name\": \"Mobile Widget Pro\",\n  \"sku\": \"MWP-001\",\n  \"type\": \"goods\",\n  \"sellingPrice\": 1500,\n  \"purchasePrice\": 900\n}" },
+            "url": { "raw": "{{baseUrl}}/api/v1/books/items", "host": ["{{baseUrl}}"], "path": ["api", "v1", "books", "items"] }
+          }
+        },
+        {
+          "name": "Create Vendor",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["const d = pm.response.json().data; if (d && d._id) pm.environment.set('vendorId', d._id);"] } }],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "x-subdomain", "value": "{{subdomain}}" },
+              { "key": "x-product", "value": "books" },
+              { "key": "x-app-target", "value": "books" },
+              { "key": "x-org-id", "value": "{{orgId}}" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n  \"name\": \"Mobile Test Supplier\",\n  \"email\": \"vendor-test@example.com\"\n}" },
+            "url": { "raw": "{{baseUrl}}/api/v1/books/purchases/vendors", "host": ["{{baseUrl}}"], "path": ["api", "v1", "books", "purchases", "vendors"] }
+          }
+        }
+      ]
+    },
+    {
+      "name": "03 - Books O2C, Banking & Reports",
+      "item": [
+        {
+          "name": "1. Create Quote",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["const d = pm.response.json().data; if (d && d._id) pm.environment.set('quoteId', d._id);"] } }],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "x-subdomain", "value": "{{subdomain}}" },
+              { "key": "x-product", "value": "books" },
+              { "key": "x-app-target", "value": "books" },
+              { "key": "x-org-id", "value": "{{orgId}}" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n  \"customer\": \"{{customerId}}\",\n  \"items\": [{ \"item\": \"{{itemId}}\", \"quantity\": 5, \"rate\": 1500, \"amount\": 7500 }],\n  \"subTotal\": 7500,\n  \"total\": 7500\n}" },
+            "url": { "raw": "{{baseUrl}}/api/v1/books/sales/quotes", "host": ["{{baseUrl}}"], "path": ["api", "v1", "books", "sales", "quotes"] }
+          }
+        },
+        {
+          "name": "2. Quote -> Convert to Sales Order",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["const d = pm.response.json().data; if (d && d._id) pm.environment.set('salesOrderId', d._id);"] } }],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "x-subdomain", "value": "{{subdomain}}" },
+              { "key": "x-product", "value": "books" },
+              { "key": "x-app-target", "value": "books" },
+              { "key": "x-org-id", "value": "{{orgId}}" }
+            ],
+            "url": { "raw": "{{baseUrl}}/api/v1/books/sales/quotes/{{quoteId}}/convert-to-sales-order", "host": ["{{baseUrl}}"], "path": ["api", "v1", "books", "sales", "quotes", "{{quoteId}}", "convert-to-sales-order"] }
+          }
+        },
+        {
+          "name": "3. Partial Fulfill SO (ACID Backorder)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "x-subdomain", "value": "{{subdomain}}" },
+              { "key": "x-product", "value": "books" },
+              { "key": "x-app-target", "value": "books" },
+              { "key": "x-org-id", "value": "{{orgId}}" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n  \"items\": [{ \"itemId\": \"{{itemId}}\", \"quantityToFulfill\": 3 }]\n}" },
+            "url": { "raw": "{{baseUrl}}/api/v1/books/sales/sales-orders/{{salesOrderId}}/fulfill", "host": ["{{baseUrl}}"], "path": ["api", "v1", "books", "sales", "sales-orders", "{{salesOrderId}}", "fulfill"] }
+          }
+        },
+        {
+          "name": "4. SO -> Convert to Delivery Challan (COGS GL + Stock Deduct)",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["const d = pm.response.json().data; if (d && d._id) pm.environment.set('challanId', d._id);"] } }],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "x-subdomain", "value": "{{subdomain}}" },
+              { "key": "x-product", "value": "books" },
+              { "key": "x-app-target", "value": "books" },
+              { "key": "x-org-id", "value": "{{orgId}}" }
+            ],
+            "url": { "raw": "{{baseUrl}}/api/v1/books/sales/sales-orders/{{salesOrderId}}/convert-to-delivery-challan", "host": ["{{baseUrl}}"], "path": ["api", "v1", "books", "sales", "sales-orders", "{{salesOrderId}}", "convert-to-delivery-challan"] }
+          }
+        },
+        {
+          "name": "5. SO -> Convert to Invoice (AR GL)",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["const d = pm.response.json().data; if (d && d._id) pm.environment.set('invoiceId', d._id);"] } }],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "x-subdomain", "value": "{{subdomain}}" },
+              { "key": "x-product", "value": "books" },
+              { "key": "x-app-target", "value": "books" },
+              { "key": "x-org-id", "value": "{{orgId}}" }
+            ],
+            "url": { "raw": "{{baseUrl}}/api/v1/books/sales/sales-orders/{{salesOrderId}}/convert-to-invoice", "host": ["{{baseUrl}}"], "path": ["api", "v1", "books", "sales", "sales-orders", "{{salesOrderId}}", "convert-to-invoice"] }
+          }
+        },
+        {
+          "name": "6. Record Payment Received (Partial / Full)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "x-subdomain", "value": "{{subdomain}}" },
+              { "key": "x-product", "value": "books" },
+              { "key": "x-app-target", "value": "books" },
+              { "key": "x-org-id", "value": "{{orgId}}" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n  \"customer\": \"{{customerId}}\",\n  \"amount\": 4000,\n  \"paymentMode\": \"Bank Transfer\",\n  \"invoices\": [{ \"invoice\": \"{{invoiceId}}\", \"amountApplied\": 4000 }]\n}" },
+            "url": { "raw": "{{baseUrl}}/api/v1/books/sales/payments-received", "host": ["{{baseUrl}}"], "path": ["api", "v1", "books", "sales", "payments-received"] }
+          }
+        },
+        {
+          "name": "7. Books Bank Accounts (Real DB)",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "x-subdomain", "value": "{{subdomain}}" },
+              { "key": "x-product", "value": "books" },
+              { "key": "x-org-id", "value": "{{orgId}}" }
+            ],
+            "url": { "raw": "{{baseUrl}}/api/v1/books/banking/accounts", "host": ["{{baseUrl}}"], "path": ["api", "v1", "books", "banking", "accounts"] }
+          }
+        },
+        {
+          "name": "8. Books P&L Report",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "x-subdomain", "value": "{{subdomain}}" },
+              { "key": "x-product", "value": "books" },
+              { "key": "x-org-id", "value": "{{orgId}}" }
+            ],
+            "url": { "raw": "{{baseUrl}}/api/v1/books/reports/profit-and-loss", "host": ["{{baseUrl}}"], "path": ["api", "v1", "books", "reports", "profit-and-loss"] }
+          }
+        }
+      ]
+    },
+    {
+      "name": "04 - Inventory P2P, Putaway & WMS Dispatch",
+      "item": [
+        {
+          "name": "1. Create Warehouse",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["const d = pm.response.json().data; if (d && d._id) pm.environment.set('warehouseId', d._id);"] } }],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "x-subdomain", "value": "{{subdomain}}" },
+              { "key": "x-product", "value": "inventory" },
+              { "key": "x-app-target", "value": "inventory" },
+              { "key": "x-org-id", "value": "{{orgId}}" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n  \"name\": \"Central Mobile Warehouse\",\n  \"code\": \"WH-MOB-01\"\n}" },
+            "url": { "raw": "{{baseUrl}}/api/v1/inventory/warehouses", "host": ["{{baseUrl}}"], "path": ["api", "v1", "inventory", "warehouses"] }
+          }
+        },
+        {
+          "name": "2. Create Purchase Order",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["const d = pm.response.json().data; if (d && d._id) pm.environment.set('purchaseOrderId', d._id);"] } }],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "x-subdomain", "value": "{{subdomain}}" },
+              { "key": "x-product", "value": "inventory" },
+              { "key": "x-app-target", "value": "inventory" },
+              { "key": "x-org-id", "value": "{{orgId}}" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n  \"vendorId\": \"{{vendorId}}\",\n  \"lineItems\": [{ \"itemId\": \"{{itemId}}\", \"quantity\": 20, \"rate\": 900, \"amount\": 18000 }],\n  \"subTotal\": 18000,\n  \"totalAmount\": 18000\n}" },
+            "url": { "raw": "{{baseUrl}}/api/v1/inventory/purchases/purchase-orders", "host": ["{{baseUrl}}"], "path": ["api", "v1", "inventory", "purchases", "purchase-orders"] }
+          }
+        },
+        {
+          "name": "3. Create Purchase Receive Record (GRN)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "x-subdomain", "value": "{{subdomain}}" },
+              { "key": "x-product", "value": "inventory" },
+              { "key": "x-app-target", "value": "inventory" },
+              { "key": "x-org-id", "value": "{{orgId}}" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n  \"purchaseOrderId\": \"{{purchaseOrderId}}\",\n  \"receivedQty\": 20,\n  \"qcStatus\": \"QC Passed\",\n  \"items\": [{ \"itemId\": \"{{itemId}}\", \"received\": 20 }]\n}" },
+            "url": { "raw": "{{baseUrl}}/api/v1/inventory/purchase-receives", "host": ["{{baseUrl}}"], "path": ["api", "v1", "inventory", "purchase-receives"] }
+          }
+        },
+        {
+          "name": "4. Create Putaway",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["const d = pm.response.json().data; if (d && d._id) pm.environment.set('putawayId', d._id);"] } }],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "x-subdomain", "value": "{{subdomain}}" },
+              { "key": "x-product", "value": "inventory" },
+              { "key": "x-app-target", "value": "inventory" },
+              { "key": "x-org-id", "value": "{{orgId}}" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n  \"item\": \"{{itemId}}\",\n  \"quantity\": 20,\n  \"targetBin\": \"BIN-A-01\"\n}" },
+            "url": { "raw": "{{baseUrl}}/api/v1/inventory/putaways", "host": ["{{baseUrl}}"], "path": ["api", "v1", "inventory", "putaways"] }
+          }
+        },
+        {
+          "name": "5. Complete Putaway (Stock + StockLedger)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "x-subdomain", "value": "{{subdomain}}" },
+              { "key": "x-product", "value": "inventory" },
+              { "key": "x-app-target", "value": "inventory" },
+              { "key": "x-org-id", "value": "{{orgId}}" }
+            ],
+            "url": { "raw": "{{baseUrl}}/api/v1/inventory/putaways/{{putawayId}}/complete", "host": ["{{baseUrl}}"], "path": ["api", "v1", "inventory", "putaways", "{{putawayId}}", "complete"] }
+          }
+        },
+        {
+          "name": "6. Create Fulfillment Wave",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["const d = pm.response.json().data; if (d && d._id) pm.environment.set('fulfillmentId', d._id);"] } }],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "x-subdomain", "value": "{{subdomain}}" },
+              { "key": "x-product", "value": "inventory" },
+              { "key": "x-app-target", "value": "inventory" },
+              { "key": "x-org-id", "value": "{{orgId}}" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n  \"salesOrderId\": \"{{salesOrderId}}\",\n  \"stage\": \"To Pick\"\n}" },
+            "url": { "raw": "{{baseUrl}}/api/v1/inventory/fulfillment", "host": ["{{baseUrl}}"], "path": ["api", "v1", "inventory", "fulfillment"] }
+          }
+        },
+        {
+          "name": "7. Advance Fulfillment Stage",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "x-subdomain", "value": "{{subdomain}}" },
+              { "key": "x-product", "value": "inventory" },
+              { "key": "x-app-target", "value": "inventory" },
+              { "key": "x-org-id", "value": "{{orgId}}" }
+            ],
+            "url": { "raw": "{{baseUrl}}/api/v1/inventory/fulfillment/{{fulfillmentId}}/advance-stage", "host": ["{{baseUrl}}"], "path": ["api", "v1", "inventory", "fulfillment", "{{fulfillmentId}}", "advance-stage"] }
+          }
+        },
+        {
+          "name": "8. Create Shipment (Empty items[] if DC Already Deducted Stock)",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["const d = pm.response.json().data; if (d && d._id) pm.environment.set('shipmentId', d._id);"] } }],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "x-subdomain", "value": "{{subdomain}}" },
+              { "key": "x-product", "value": "inventory" },
+              { "key": "x-app-target", "value": "inventory" },
+              { "key": "x-org-id", "value": "{{orgId}}" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n  \"salesOrderId\": \"{{salesOrderId}}\",\n  \"carrier\": \"BlueDart Express\",\n  \"trackingNumber\": \"BD-TRACK-001\",\n  \"items\": []\n}" },
+            "url": { "raw": "{{baseUrl}}/api/v1/inventory/shipments", "host": ["{{baseUrl}}"], "path": ["api", "v1", "inventory", "shipments"] }
+          }
+        },
+        {
+          "name": "9. Inventory Stock Summary Report",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "x-subdomain", "value": "{{subdomain}}" },
+              { "key": "x-product", "value": "inventory" },
+              { "key": "x-org-id", "value": "{{orgId}}" }
+            ],
+            "url": { "raw": "{{baseUrl}}/api/v1/inventory/reports/stock-summary", "host": ["{{baseUrl}}"], "path": ["api", "v1", "inventory", "reports", "stock-summary"] }
+          }
+        }
+      ]
+    },
+    {
+      "name": "05 - Billing App Flows",
+      "item": [
+        {
+          "name": "1. Billing Dashboard",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "x-subdomain", "value": "{{subdomain}}" },
+              { "key": "x-product", "value": "billing" },
+              { "key": "x-app-target", "value": "billing" },
+              { "key": "x-org-id", "value": "{{orgId}}" }
+            ],
+            "url": { "raw": "{{baseUrl}}/api/v1/billing/dashboard", "host": ["{{baseUrl}}"], "path": ["api", "v1", "billing", "dashboard"] }
+          }
+        },
+        {
+          "name": "2. List / Create Plans",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "x-subdomain", "value": "{{subdomain}}" },
+              { "key": "x-product", "value": "billing" },
+              { "key": "x-app-target", "value": "billing" },
+              { "key": "x-org-id", "value": "{{orgId}}" }
+            ],
+            "url": { "raw": "{{baseUrl}}/api/v1/billing/plans", "host": ["{{baseUrl}}"], "path": ["api", "v1", "billing", "plans"] }
+          }
+        },
+        {
+          "name": "3. List / Create Subscriptions (Recurring Invoices)",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "x-subdomain", "value": "{{subdomain}}" },
+              { "key": "x-product", "value": "billing" },
+              { "key": "x-app-target", "value": "billing" },
+              { "key": "x-org-id", "value": "{{orgId}}" }
+            ],
+            "url": { "raw": "{{baseUrl}}/api/v1/billing/sales/subscriptions", "host": ["{{baseUrl}}"], "path": ["api", "v1", "billing", "sales", "subscriptions"] }
+          }
+        },
+        {
+          "name": "4. Billing Invoices",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "x-subdomain", "value": "{{subdomain}}" },
+              { "key": "x-product", "value": "billing" },
+              { "key": "x-app-target", "value": "billing" },
+              { "key": "x-org-id", "value": "{{orgId}}" }
+            ],
+            "url": { "raw": "{{baseUrl}}/api/v1/billing/sales/invoices", "host": ["{{baseUrl}}"], "path": ["api", "v1", "billing", "sales", "invoices"] }
+          }
+        },
+        {
+          "name": "5. Billing MRR Waterfall Report",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "x-subdomain", "value": "{{subdomain}}" },
+              { "key": "x-product", "value": "billing" },
+              { "key": "x-app-target", "value": "billing" },
+              { "key": "x-org-id", "value": "{{orgId}}" }
+            ],
+            "url": { "raw": "{{baseUrl}}/api/v1/billing/reports/mrr-waterfall", "host": ["{{baseUrl}}"], "path": ["api", "v1", "billing", "reports", "mrr-waterfall"] }
+          }
+        }
+      ]
+    }
+  ]
+}

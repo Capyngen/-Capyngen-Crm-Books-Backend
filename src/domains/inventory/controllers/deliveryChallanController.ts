@@ -5,6 +5,7 @@ import Invoice from '../../billing/models/Invoice';
 import { ApprovalWorkflowService } from '../../../core/services/ApprovalWorkflowService';
 import { PostingEngine } from '../../books/services/PostingEngine';
 import Item from '../models/Item';
+import { scopedIdFilter } from '../../../core/utils/tenantFilter';
 
 export const createDeliveryChallan = async (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -178,7 +179,8 @@ export const deleteDeliveryChallan = async (req: Request, res: Response, next: N
 export const convertToInvoice = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { orgId, user, userId } = await ApprovalWorkflowService.resolveUserContext(req);
-    const dc = await DeliveryChallan.findById(req.params.id);
+    if (!orgId) return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+    const dc = await DeliveryChallan.findOne(scopedIdFilter(String(req.params.id), orgId));
     if (!dc) return res.status(404).json({ success: false, message: 'Delivery Challan not found' });
 
     let nextNum = (await Invoice.countDocuments({ $or: [{ orgId }, { companyId: orgId }] })) + 1;

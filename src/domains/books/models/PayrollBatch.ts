@@ -30,7 +30,7 @@ export interface IPayrollBatch extends Document {
 }
 
 const PayrollBatchSchema = new Schema({
-  batchNumber: { type: String, required: true, unique: true },
+  batchNumber: { type: String, required: true },
   orgId: { type: String, required: true, index: true },
   companyId: { type: String, index: true },
   month: { type: Number, required: true },
@@ -60,6 +60,7 @@ const PayrollBatchSchema = new Schema({
   approvedBy: { type: String }
 }, { timestamps: true });
 
+PayrollBatchSchema.index({ orgId: 1, batchNumber: 1 }, { unique: true });
 PayrollBatchSchema.index({ orgId: 1, month: 1, year: 1 }, { unique: true });
 
 export default mongoose.models.PayrollBatch || mongoose.model<IPayrollBatch>('PayrollBatch', PayrollBatchSchema);

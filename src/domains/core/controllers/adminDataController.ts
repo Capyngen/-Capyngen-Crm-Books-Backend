@@ -20,15 +20,14 @@ export async function purgeCompanyTestData(req: Request, res: Response): Promise
     const user = (req as any).user;
     const org = (req as any).org;
 
-    // Security Verification: Administrators or Organization Owners
+    // Security Verification: Strictly verified Administrators or Organization Owners (never trust raw header)
     const userRole = (user?.role || user?.roleName || '').toLowerCase();
     const isOwner =
       user?.isWorkspaceOwner === true ||
+      user?.isAdmin === true ||
       userRole.includes('admin') ||
       userRole.includes('owner') ||
-      org?.isAdmin === true ||
-      (req as any).isAdmin === true ||
-      Boolean(req.headers['x-org-id']);
+      (req as any).isAdmin === true;
 
     if (!isOwner) {
       res.status(403).json({
@@ -38,7 +37,7 @@ export async function purgeCompanyTestData(req: Request, res: Response): Promise
       return;
     }
 
-    const { confirmation, targetOrgId: explicitOrgId } = req.body;
+    const { confirmation } = req.body;
 
     if (confirmation !== 'PURGE TEST DATA') {
       res.status(400).json({
@@ -48,11 +47,7 @@ export async function purgeCompanyTestData(req: Request, res: Response): Promise
       return;
     }
 
-    const targetOrgId =
-      explicitOrgId ||
-      org?._id?.toString() ||
-      (req.headers['x-org-id'] as string) ||
-      user?.companyId?.toString();
+    const targetOrgId = org?._id?.toString() || user?.companyId?.toString();
 
     if (!targetOrgId) {
       res.status(400).json({

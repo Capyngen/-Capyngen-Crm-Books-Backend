@@ -4,10 +4,12 @@ import { BankStatementLine } from '../models/BankStatementLine';
 import { ChartOfAccount } from '../models/ChartOfAccount';
 import { LedgerService } from '../services/ledgerService';
 import mongoose from 'mongoose';
+import { resolveStrictOrgId } from '../../../core/utils/tenantFilter';
 
 const getOrgId = (req: any): string => {
-  const org = req.org?._id || req.headers?.['x-org-id'] || 'default-org';
-  return String(org);
+  const orgId = resolveStrictOrgId(req);
+  if (!orgId) throw Object.assign(new Error('Unauthorized: Organization context is required'), { statusCode: 401 });
+  return orgId;
 };
 
 export const getBankAccounts = async (req: Request, res: Response) => {

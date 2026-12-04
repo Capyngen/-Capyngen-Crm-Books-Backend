@@ -7,11 +7,12 @@ import { Request, Response, NextFunction } from 'express';
 import Bill from '../models/Bill';
 import { ApprovalWorkflowService } from '../../../core/services/ApprovalWorkflowService';
 import { UserOrganization } from '../../core/models/UserOrganization';
-import { buildTenantFilter } from '../../../core/utils/tenantFilter';
+import { buildTenantFilter, resolveStrictOrgId, scopedIdFilter } from '../../../core/utils/tenantFilter';
 
 export const createBill = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const orgId = (req as any).org?._id?.toString() || requestContext.getStore()?.orgId || req.body.companyId || 'SYSTEM';
+    const orgId = resolveStrictOrgId(req);
+    if (!orgId) return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
     const user = (req as any).user;
     const userId = user?._id?.toString() || user?.id || requestContext.getStore()?.userId;
 
@@ -181,12 +182,14 @@ export const getBillById = async (req: Request, res: Response, next: NextFunctio
 
 export const updateBill = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const orgId = (req as any).org?._id?.toString() || requestContext.getStore()?.orgId || 'SYSTEM';
+    const orgId = resolveStrictOrgId(req);
+    if (!orgId) return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
     const user = (req as any).user;
     const userId = user?._id?.toString() || user?.id || requestContext.getStore()?.userId;
 
     if (req.body.status === 'Pending Approval' || req.body.approvalStatus === 'Pending') {
-      const originalBill = await Bill.findById(req.params.id);
+      const originalBill = await Bill.findOne(scopedIdFilter(String(req.params.id), orgId));
+      if (!originalBill) return res.status(404).json({ success: false, message: 'Bill not found' });
       let roleId = requestContext.getStore()?.roleId;
 
       await ApprovalWorkflowService.submitForApproval({

@@ -148,7 +148,7 @@ export const receiveAndRestock = async (req: Request, res: Response) => {
       if (sReturn.item && typeof sReturn.item === 'string') itemFilter.$or.push({ name: sReturn.item });
 
       if (itemFilter.$or.length > 0) {
-        const matchedItem = await Item.findOne({ ...itemFilter, ...tenantFilter });
+        const matchedItem = await Item.findOne({ $and: [tenantFilter, itemFilter] });
         if (matchedItem) {
           await Item.updateOne(
             { _id: matchedItem._id },
@@ -162,9 +162,10 @@ export const receiveAndRestock = async (req: Request, res: Response) => {
           );
 
           // Write Stock Ledger entry (CUSTOMER_RETURN -> STORAGE_BIN)
+          const resolvedOrgId = String(sReturn.orgId || sReturn.companyId || (req as any).org?._id || '');
           await StockLedger.create({
-            companyId: sReturn.companyId || tenantFilter.companyId,
-            orgId: sReturn.orgId || tenantFilter.orgId,
+            companyId: resolvedOrgId,
+            orgId: resolvedOrgId,
             itemId: matchedItem._id,
             itemSku: matchedItem.sku || sReturn.itemSku || '',
             itemName: matchedItem.name || sReturn.item || '',

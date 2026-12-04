@@ -5,9 +5,12 @@ import Bill from '../../inventory/models/Bill';
 import Expense from '../models/Expense';
 import Invoice from '../../billing/models/Invoice';
 import mongoose from 'mongoose';
+import { resolveStrictOrgId } from '../../../core/utils/tenantFilter';
 
 const getOrgId = (req: any): string => {
-  return String(req.org?._id || req.headers?.['x-org-id'] || 'default-org');
+  const orgId = resolveStrictOrgId(req);
+  if (!orgId) throw Object.assign(new Error('Unauthorized: Organization context is required'), { statusCode: 401 });
+  return orgId;
 };
 
 export const getProjects = async (req: Request, res: Response) => {

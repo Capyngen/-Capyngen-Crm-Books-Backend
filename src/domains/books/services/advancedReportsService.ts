@@ -27,15 +27,14 @@ import { Tax } from '../models/Tax';
 import Budget from '../models/Budget';
 import AuditLog from '../models/AuditLog';
 
+import { buildTenantFilter } from '../../../core/utils/tenantFilter';
+import { HrmsSyncService } from './HrmsSyncService';
+import EmployeeExpenseClaim from '../models/EmployeeExpenseClaim';
+import PayrollBatch from '../models/PayrollBatch';
+
 export class AdvancedReportsService {
   static getOrgFilter(orgId: string) {
-    if (!orgId || orgId === 'SYSTEM') return {};
-    const conditions: any[] = [{ orgId }, { companyId: orgId }];
-    if (mongoose.Types.ObjectId.isValid(orgId)) {
-      conditions.push({ orgId: new mongoose.Types.ObjectId(orgId) });
-      conditions.push({ companyId: new mongoose.Types.ObjectId(orgId) });
-    }
-    return { $or: conditions };
+    return buildTenantFilter(orgId);
   }
 
   static async getVendorBalances(orgId: string) {
@@ -570,40 +569,54 @@ export class AdvancedReportsService {
 
     const billFilter: any = { ...filter, status: { $nin: ['Draft', 'Void'] } };
     if (startDate || endDate) billFilter.billDate = dateQuery;
-    const bills = await Bill.find(billFilter).lean();
-    const liveCogsTotal = bills.reduce((s, b) => s + (b.totalAmount || b.total || 0), 0);
+    const [bills, goodsItems] = await Promise.all([
+      Bill.find(billFilter).lean(),
+      Item.find({ ...filter, type: 'goods' }).lean()
+    ]);
+    const livePurchasesTotal = bills.reduce((s, b) => s + (b.totalAmount || b.total || 0), 0);
+    const endingInventoryValue = goodsItems.reduce((sum, i: any) => {
+      const qty = Number(i.stockOnHand ?? i.stock ?? i.currentStock ?? 0);
+      const rate = Number(i.costPrice ?? i.purchaseRate ?? i.purchasePrice ?? i.rate ?? 0);
+      return sum + (Math.max(0, qty) * Math.max(0, rate));
+    }, 0);
+    const liveCogsTotal = Math.max(0, Math.round((livePurchasesTotal - endingInventoryValue) * 100) / 100);
 
     const expFilter: any = { ...filter, status: { $ne: 'Void' } };
     if (startDate || endDate) expFilter.date = dateQuery;
-    const expenses = await Expense.find(expFilter).lean();
-    const liveExpensesTotal = expenses.reduce((s, e: any) => s + (e.totalAmount || e.amount || 0), 0);
-
+    const [expenses, booksClaims, hrmsClaims] = await Promise.all([
+      Expense.find(expFilter).lean(),
+      EmployeeExpenseClaim.find({ ...filter, status: { $in: ['Finance_Approved', 'Paid'] } }).lean(),
+      HrmsSyncService.getHrmsExpenseClaims(orgId, { approvedOnly: true })
+    ]);
+    let liveExpensesTotal = 0;
     const expCategoryMap: Record<string, number> = {};
     expenses.forEach((e: any) => {
+      const amt = e.totalAmount || e.amount || 0;
+      liveExpensesTotal += amt;
       const cat = e.expenseAccount || e.category || 'General & Administrative';
-      expCategoryMap[cat] = (expCategoryMap[cat] || 0) + (e.totalAmount || e.amount || 0);
+      expCategoryMap[cat] = (expCategoryMap[cat] || 0) + amt;
     });
+    for (const c of [...booksClaims, ...hrmsClaims] as any[]) {
+      const amt = Number(c.netClaimAmount ?? c.totalAmount ?? c.amount ?? 0);
+      liveExpensesTotal += amt;
+      const cat = c.category ? `Employee Expense (${c.category})` : 'Employee Expense Claims';
+      expCategoryMap[cat] = (expCategoryMap[cat] || 0) + amt;
+    }
 
-    // HRMS Payroll
+    // HRMS Payroll (completed records only)
     let payrollTotal = 0;
     try {
-      const db = mongoose.connection.db;
-      if (db && orgId) {
-        const orgObjId = mongoose.Types.ObjectId.isValid(orgId) ? new mongoose.Types.ObjectId(orgId) : null;
-        const payrollFilter: any = {
-          $or: [
-            { companyId: orgId },
-            { orgId: orgId },
-            ...(orgObjId ? [{ companyId: orgObjId }, { orgId: orgObjId }] : [])
-          ]
-        };
-        const payrollRecords = await db.collection('payrollrecords').find(payrollFilter).toArray();
-        if (payrollRecords.length > 0) {
-          payrollTotal = payrollRecords.reduce((sum: number, r: any) => sum + (r.grossSalary || r.totalGrossPay || 0), 0);
-        } else {
-          const batches = await db.collection('payrollbatches').find(payrollFilter).toArray();
-          payrollTotal = batches.reduce((sum: number, b: any) => sum + (b.totalGrossPay || b.grossPay || 0), 0);
-        }
+      const [hrmsPayroll, nativeBatches] = await Promise.all([
+        HrmsSyncService.getHrmsPayrollRecords(orgId, { onlyCompleted: true }),
+        PayrollBatch.find({ ...filter, status: { $in: ['Approved', 'Disbursed'] } }).lean()
+      ]);
+      if (hrmsPayroll.length > 0) {
+        payrollTotal = hrmsPayroll.reduce((sum: number, r: any) => {
+          const employerCost = Number(r.employerPfContribution || 0) + Number(r.employerEsiContribution || 0) + Number(r.lwfEmployer || 0) + Number(r.employerPfAdminCharges || 0) + Number(r.gratuityProvision || 0);
+          return sum + Number(r.grossSalary || 0) + employerCost;
+        }, 0);
+      } else if (nativeBatches.length > 0) {
+        payrollTotal = nativeBatches.reduce((sum: number, b: any) => sum + Number(b.totalCostToCompany || b.totalGrossPay || 0), 0);
       }
     } catch (e) {
       // ignore
@@ -702,15 +715,15 @@ export class AdvancedReportsService {
       return sum + Math.max(0, bal);
     }, 0);
 
-    // 3. Inventory Asset: Goods stock * purchase rate
+    // 3. Inventory Asset: Goods stock * cost/purchase rate
     const items = await Item.find({ ...filter, type: 'goods' }).lean();
-    const inventoryAsset = items.reduce((sum, i: any) => {
-      const qty = Number(i.stock || 0);
-      const rate = Number(i.purchaseRate || i.rate || 0);
-      return sum + (qty * rate);
-    }, 0);
+    const inventoryAsset = Math.round(items.reduce((sum, i: any) => {
+      const qty = Number(i.stockOnHand ?? i.stock ?? i.currentStock ?? 0);
+      const rate = Number(i.costPrice ?? i.purchaseRate ?? i.purchasePrice ?? i.rate ?? 0);
+      return sum + (Math.max(0, qty) * Math.max(0, rate));
+    }, 0) * 100) / 100;
 
-    // 4. Cash and Bank: Payments Received minus Payments Made minus cash Expenses
+    // 4. Cash and Bank + Accrued Payroll / Employee Claims Liabilities
     const paymentsReceived = await PaymentReceived.find(filter).lean();
     const totalPaymentsReceived = paymentsReceived.reduce((sum, p) => sum + (p.amount || 0), 0);
 
@@ -720,14 +733,47 @@ export class AdvancedReportsService {
     const expenses = await Expense.find({ ...filter, status: { $ne: 'Void' } }).lean();
     const totalExpenses = expenses.reduce((sum, e: any) => sum + (e.totalAmount || e.amount || 0), 0);
 
-    const calculatedCash = totalPaymentsReceived - totalPaymentsMade - totalExpenses;
+    const [hrmsPayroll, hrmsClaims, nativeBatches, booksClaims] = await Promise.all([
+      HrmsSyncService.getHrmsPayrollRecords(orgId, { onlyCompleted: true }),
+      HrmsSyncService.getHrmsExpenseClaims(orgId, { approvedOnly: true }),
+      PayrollBatch.find({ ...filter, status: { $in: ['Approved', 'Disbursed'] } }).lean(),
+      EmployeeExpenseClaim.find({ ...filter, status: { $in: ['Finance_Approved', 'Paid'] } }).lean()
+    ]);
+
+    let payrollLiability = 0;
+    let payrollPaidCash = 0;
+    if (hrmsPayroll.length > 0) {
+      for (const r of hrmsPayroll as any[]) {
+        const employerCost = Number(r.employerPfContribution || 0) + Number(r.employerEsiContribution || 0) + Number(r.lwfEmployer || 0) + Number(r.employerPfAdminCharges || 0) + Number(r.gratuityProvision || 0);
+        const totalCost = Number(r.grossSalary || 0) + employerCost;
+        if (String(r.status || '').toLowerCase() === 'paid') payrollPaidCash += totalCost;
+        else payrollLiability += totalCost;
+      }
+    } else {
+      for (const b of nativeBatches as any[]) {
+        const totalCost = Number(b.totalCostToCompany || b.totalGrossPay || 0);
+        if (b.status === 'Disbursed') payrollPaidCash += totalCost;
+        else payrollLiability += totalCost;
+      }
+    }
+
+    let claimsLiability = 0;
+    let claimsPaidCash = 0;
+    for (const c of [...booksClaims, ...hrmsClaims] as any[]) {
+      const amt = Number(c.netClaimAmount ?? c.totalAmount ?? c.amount ?? 0);
+      if (c.status === 'Paid') claimsPaidCash += amt;
+      else claimsLiability += amt;
+    }
+
+    const calculatedCash = totalPaymentsReceived - totalPaymentsMade - totalExpenses - payrollPaidCash - claimsPaidCash;
     const cashAndBank = Math.round(calculatedCash * 100) / 100;
 
     // Total Assets
     const totalAssets = Math.round((cashAndBank + accountsReceivable + inventoryAsset) * 100) / 100;
 
     // Total Liabilities
-    const totalLiabilities = Math.round(accountsPayable * 100) / 100;
+    const totalPayablesWithAccruals = Math.round((accountsPayable + payrollLiability + claimsLiability) * 100) / 100;
+    const totalLiabilities = totalPayablesWithAccruals;
 
     // Retained Earnings (Net profit from P&L)
     const pl = await this.getProfitAndLoss(orgId, startDate, endDate);

@@ -44,14 +44,18 @@ export const getDashboardData = async (req: Request, res: Response) => {
             Customer.find(tenantFilter).lean(),
             Vendor.find(tenantFilter).lean(),
             PaymentReceived.find(tenantFilter).populate('customer', 'name displayName companyName').sort({ createdAt: -1 }).lean(),
-            ChartOfAccount.find({ ...tenantFilter, addToWatchlist: true, status: 'Active' }).lean(),
-            ChartOfAccount.find({ 
-                ...tenantFilter, 
-                $or: [
-                    { accountType: { $in: ['Bank', 'Cash', 'Credit Card'] } },
-                    { systemAccountType: { $in: ['bank', 'cash', 'credit_card'] } },
-                    { accountGroup: { $in: ['Bank', 'Cash', 'Cash & Bank'] } }
-                ] 
+            ChartOfAccount.find({ $and: [tenantFilter, { addToWatchlist: true, status: 'Active' }] }).lean(),
+            ChartOfAccount.find({
+                $and: [
+                    tenantFilter,
+                    {
+                        $or: [
+                            { accountType: { $in: ['Bank', 'Cash', 'Credit Card'] } },
+                            { systemAccountType: { $in: ['bank', 'cash', 'credit_card'] } },
+                            { accountGroup: { $in: ['Bank', 'Cash', 'Cash & Bank'] } }
+                        ]
+                    }
+                ]
             }).lean(),
             Quote.find(tenantFilter).lean(),
             SalesOrder.find(tenantFilter).lean(),

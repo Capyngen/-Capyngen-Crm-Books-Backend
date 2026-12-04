@@ -4,10 +4,12 @@ import { Journal } from '../models/Journal';
 import { ChartOfAccount } from '../models/ChartOfAccount';
 import { LedgerService } from '../services/ledgerService';
 import mongoose from 'mongoose';
+import { resolveStrictOrgId } from '../../../core/utils/tenantFilter';
 
 const getOrgId = (req: any): string => {
-  const orgIdRaw = req.org?._id || req.headers?.['x-org-id'];
-  return orgIdRaw ? String(orgIdRaw) : 'default-org';
+  const orgId = resolveStrictOrgId(req);
+  if (!orgId) throw Object.assign(new Error('Unauthorized: Organization context is required'), { statusCode: 401 });
+  return orgId;
 };
 
 export const getTransactions = async (req: Request, res: Response) => {

@@ -53,7 +53,7 @@ export interface IPayslip extends Document {
 }
 
 const PayslipSchema = new Schema({
-  payslipNumber: { type: String, required: true, unique: true },
+  payslipNumber: { type: String, required: true },
   batchId: { type: Schema.Types.ObjectId, ref: 'PayrollBatch', required: true, index: true },
   orgId: { type: String, required: true, index: true },
   companyId: { type: String, index: true },
@@ -102,6 +102,7 @@ const PayslipSchema = new Schema({
   transactionReference: { type: String }
 }, { timestamps: true });
 
+PayslipSchema.index({ orgId: 1, payslipNumber: 1 }, { unique: true });
 PayslipSchema.index({ orgId: 1, employeeId: 1, month: 1, year: 1 }, { unique: true });
 
 export default mongoose.models.Payslip || mongoose.model<IPayslip>('Payslip', PayslipSchema);

@@ -22,10 +22,21 @@ export const createPaymentReceived = async (req: Request, res: Response, next: N
       amountApplied: Number(inv.amountApplied ?? inv.amount ?? 0)
     }));
 
+    const totalAmount = Number(req.body.amount || 0);
+    const totalApplied = invoices.reduce((s: number, it: any) => s + Number(it.amountApplied || 0), 0);
+    const amountUsed = Math.min(totalAmount, totalApplied);
+    const unusedAmount = Math.max(0, Math.round((totalAmount - amountUsed) * 100) / 100);
+    const computedStatus: 'Unused' | 'Partially Used' | 'Closed' =
+      amountUsed <= 0 ? 'Unused' : unusedAmount === 0 ? 'Closed' : 'Partially Used';
+
     const payment = await PaymentReceived.create({
       ...req.body,
       customer,
       invoices,
+      amountUsed,
+      unusedAmount,
+      amountInExcess: unusedAmount,
+      status: computedStatus,
       paymentNumber,
       companyId: orgId,
       orgId,
@@ -46,17 +57,19 @@ export const createPaymentReceived = async (req: Request, res: Response, next: N
       console.error('Failed to post payment received to GL:', glErr);
     }
 
-    // 2. Realize Invoice Balances & Status transitions
+    // 2. Realize Invoice Balances & Status transitions (scoped by org)
     if (payment.invoices && Array.isArray(payment.invoices)) {
+      const tenantScope = buildTenantFilter(orgId);
       for (const invEntry of payment.invoices) {
         const invId = (invEntry as any).invoice || (invEntry as any).invoiceId;
         const amountPaid = Number((invEntry as any).amountApplied || (invEntry as any).amount || 0);
         if (invId && amountPaid > 0) {
-          const inv = await Invoice.findById(invId);
+          const inv = await Invoice.findOne({ _id: invId, ...tenantScope });
           if (inv) {
             const currentBal = inv.balanceDue ?? inv.total;
             const newBal = Math.max(0, currentBal - amountPaid);
             inv.balanceDue = newBal;
+            (inv as any).amountPaid = Number((inv as any).amountPaid || 0) + amountPaid;
             if (newBal === 0) {
               inv.status = 'Paid';
             } else {

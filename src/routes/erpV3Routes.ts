@@ -1,14 +1,20 @@
 import { Router, Request, Response } from 'express';
 import ERPConfig from '../core/models/ERPConfig';
 import { EnterpriseV3MasterService } from '../core/services/EnterpriseV3MasterService';
+import { resolveStrictOrgId } from '../core/utils/tenantFilter';
 
 const router = Router();
 
-// Helper to extract orgId
 const getOrgId = (req: Request): string => {
-  const h = req.headers['x-org-id'];
-  const headerVal = Array.isArray(h) ? h[0] : h;
-  return String((req as any).orgId || (req as any).user?.orgId || headerVal || '6aa797278d301b4735f1d322');
+  const orgId = resolveStrictOrgId(req);
+  if (!orgId) {
+    throw Object.assign(new Error('Unauthorized: Organization context is required'), { statusCode: 401 });
+  }
+  return orgId;
+};
+
+const getActorId = (req: Request): string => {
+  return String((req as any).user?._id || (req as any).user?.id || (req as any).user?.email || '');
 };
 
 // 1. Get Dynamic ERP Configuration
@@ -54,7 +60,7 @@ router.get('/atp/:itemId', async (req: Request, res: Response) => {
 router.post('/inbound/receipt', async (req: Request, res: Response) => {
   try {
     const orgId = getOrgId(req);
-    const userId = (req as any).user?.id || 'SYSTEM';
+    const userId = getActorId(req);
     const result = await EnterpriseV3MasterService.executeInboundReceipt({
       orgId,
       ...req.body,
@@ -70,7 +76,7 @@ router.post('/inbound/receipt', async (req: Request, res: Response) => {
 router.post('/outbound/fulfill', async (req: Request, res: Response) => {
   try {
     const orgId = getOrgId(req);
-    const userId = (req as any).user?.id || 'SYSTEM';
+    const userId = getActorId(req);
     const result = await EnterpriseV3MasterService.executeOutboundFulfillment({
       orgId,
       ...req.body,
@@ -100,7 +106,7 @@ router.post('/subscriptions/ssp-allocate', async (req: Request, res: Response) =
 router.post('/audits/cycle-count-scrap', async (req: Request, res: Response) => {
   try {
     const orgId = getOrgId(req);
-    const userId = (req as any).user?.id || 'SYSTEM';
+    const userId = getActorId(req);
     const result = await EnterpriseV3MasterService.executeCycleCountAndScrap({
       orgId,
       ...req.body,
@@ -116,7 +122,7 @@ router.post('/audits/cycle-count-scrap', async (req: Request, res: Response) => 
 router.post('/returns/rma', async (req: Request, res: Response) => {
   try {
     const orgId = getOrgId(req);
-    const userId = (req as any).user?.id || 'SYSTEM';
+    const userId = getActorId(req);
     const result = await EnterpriseV3MasterService.executeReturnsAndRTO({
       orgId,
       ...req.body,
@@ -132,7 +138,7 @@ router.post('/returns/rma', async (req: Request, res: Response) => {
 router.post('/finance/operation', async (req: Request, res: Response) => {
   try {
     const orgId = getOrgId(req);
-    const userId = (req as any).user?.id || 'SYSTEM';
+    const userId = getActorId(req);
     const result = await EnterpriseV3MasterService.executeFinanceOperations({
       orgId,
       ...req.body,
@@ -148,7 +154,7 @@ router.post('/finance/operation', async (req: Request, res: Response) => {
 router.post('/ground/exception', async (req: Request, res: Response) => {
   try {
     const orgId = getOrgId(req);
-    const userId = (req as any).user?.id || 'SYSTEM';
+    const userId = getActorId(req);
     const result = await EnterpriseV3MasterService.executeFlow11GroundExceptions({
       orgId,
       ...req.body,

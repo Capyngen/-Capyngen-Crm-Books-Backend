@@ -7,10 +7,14 @@ import mongoose from 'mongoose';
 import Invoice from '../models/Invoice';
 import { ApprovalWorkflowService } from '../../../core/services/ApprovalWorkflowService';
 import { UserOrganization } from '../../core/models/UserOrganization';
+import { buildTenantFilter, resolveStrictOrgId } from '../../../core/utils/tenantFilter';
 
 export const createInvoice = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const orgId = requestContext.getStore()?.orgId || (req as any).org?._id?.toString() || req.body.orgId || 'SYSTEM';
+    const orgId = resolveStrictOrgId(req);
+    if (!orgId) {
+      return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+    }
     const user = (req as any).user;
     const userId = user?._id?.toString() || user?.id || requestContext.getStore()?.userId;
 
@@ -128,8 +132,6 @@ export const createInvoice = async (req: Request, res: Response, next: NextFunct
   }
 };
 
-import { buildTenantFilter } from '../../../core/utils/tenantFilter';
-
 export const getInvoices = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const tenantFilter = buildTenantFilter(req);
@@ -184,7 +186,8 @@ export const updateInvoice = async (req: Request, res: Response, next: NextFunct
       }
     }
 
-    const orgId = (requestContext.getStore()?.orgId || originalInvoice.orgId || 'SYSTEM');
+    const orgId = resolveStrictOrgId(req) || (originalInvoice.orgId ? String(originalInvoice.orgId) : '');
+    if (!orgId) return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
     const user = (req as any).user;
     const userId = user?._id?.toString() || user?.id || requestContext.getStore()?.userId;
 
@@ -245,7 +248,7 @@ export const deleteInvoice = async (req: Request, res: Response, next: NextFunct
     }
 
     const invoice = await Invoice.findOneAndDelete({ _id: req.params.id, ...tenantFilter });
-    const orgId = requestContext.getStore()?.orgId || originalInvoice.orgId || 'SYSTEM';
+    const orgId = resolveStrictOrgId(req) || (originalInvoice.orgId ? String(originalInvoice.orgId) : '');
     
     await LedgerService.deleteTransaction(orgId, originalInvoice._id.toString());
     
@@ -292,7 +295,16 @@ export const sendInvoiceEmail = async (req: Request, res: Response) => {
     }
 
     const { emailService } = await import('../../../core/services/emailService');
-    const baseUrl = process.env.FRONTEND_URL || 'https://spinny.books.orinite.com';
+    const originHeader = req.get('origin') || (req.get('host') ? `${req.protocol}://${req.get('host')}` : '');
+    const baseUrl = (process.env.FRONTEND_URL || originHeader).replace(/\/$/, '');
+    const { CustomerPortalService } = await import('../services/CustomerPortalService');
+    const secureLink = cust?._id
+      ? await CustomerPortalService.generateSecurePortalLink(String(cust._id), tenantFilter, baseUrl).catch(() => '')
+      : '';
+    const tokenParam = secureLink.includes('token=') ? secureLink.split('token=')[1] : '';
+    const portalUrl = baseUrl
+      ? `${baseUrl}/portal/invoices/pay/${invoice._id}${tokenParam ? `?token=${tokenParam}` : ''}`
+      : '';
     const result = await emailService.sendInvoiceEmail({
       to: recipientEmail,
       customerName: cust?.displayName || cust?.name || 'Valued Customer',
@@ -302,7 +314,7 @@ export const sendInvoiceEmail = async (req: Request, res: Response) => {
       totalAmount: Number(invoice.total || 0),
       balanceDue: Number(invoice.balanceDue ?? invoice.total ?? 0),
       currency: invoice.currency || 'INR',
-      portalUrl: `${baseUrl}/portal/invoices/pay/${invoice._id}`,
+      portalUrl,
       items: (invoice.items || []).map((li: any) => ({
         name: li.item?.name || li.description || 'Line Item',
         quantity: li.quantity || 1,

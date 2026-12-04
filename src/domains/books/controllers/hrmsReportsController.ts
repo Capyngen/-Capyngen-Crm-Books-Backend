@@ -2,20 +2,19 @@ import { Request, Response } from 'express';
 import PayrollBatch from '../models/PayrollBatch';
 import Payslip from '../models/Payslip';
 import TimeEntry from '../models/TimeEntry';
-import Employee from '../models/Employee';
+import { buildTenantFilter, resolveStrictOrgId } from '../../../core/utils/tenantFilter';
+import { HrmsSyncService } from '../services/HrmsSyncService';
 
 export const getDepartmentPayrollSummary = async (req: Request, res: Response) => {
   try {
-    const orgId = (req as any).org?._id || req.query.orgId || req.query.companyId;
+    const orgId = resolveStrictOrgId(req);
+    if (!orgId) {
+      return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+    }
     const month = Number(req.query.month || new Date().getMonth() + 1);
     const year = Number(req.query.year || new Date().getFullYear());
 
-    const query: any = { month, year };
-    if (orgId) {
-      query.$or = [{ orgId }, { companyId: orgId }];
-    }
-
-    const payslips = await Payslip.find(query);
+    const payslips = await Payslip.find({ ...buildTenantFilter(orgId), month, year });
 
     const deptMap = new Map<string, any>();
 
@@ -44,6 +43,43 @@ export const getDepartmentPayrollSummary = async (req: Request, res: Response) =
       item.totalEmployerCost += p.totalEmployerContribution || 0;
     }
 
+    // Merge shared-DB HRMS payroll records when Books-native payslips are absent
+    if (payslips.length === 0) {
+      const [hrmsRecords, hrmsEmployees] = await Promise.all([
+        HrmsSyncService.getHrmsPayrollRecords(orgId, { month, year, onlyCompleted: true }),
+        HrmsSyncService.getEmployees(orgId)
+      ]);
+      const empDeptMap = new Map(hrmsEmployees.map((e: any) => [String(e._id), e.department || 'General']));
+      for (const r of hrmsRecords as any[]) {
+        const dept = r.department || empDeptMap.get(String(r.employee || '')) || 'General';
+        if (!deptMap.has(dept)) {
+          deptMap.set(dept, {
+            department: dept,
+            employeeCount: 0,
+            grossSalary: 0,
+            totalDeductions: 0,
+            netPayable: 0,
+            employerPF: 0,
+            employerESI: 0,
+            totalEmployerCost: 0
+          });
+        }
+        const item = deptMap.get(dept);
+        const gross = Number(r.grossSalary || 0);
+        const net = Number(r.netPayable || 0);
+        const empPf = Number(r.employerPfContribution || 0);
+        const empEsi = Number(r.employerEsiContribution || 0);
+        const empCost = empPf + empEsi + Number(r.lwfEmployer || 0) + Number(r.employerPfAdminCharges || 0) + Number(r.gratuityProvision || 0);
+        item.employeeCount += 1;
+        item.grossSalary += gross;
+        item.totalDeductions += Math.max(0, gross - net);
+        item.netPayable += net;
+        item.employerPF += empPf;
+        item.employerESI += empEsi;
+        item.totalEmployerCost += empCost;
+      }
+    }
+
     res.json({
       success: true,
       month,
@@ -57,11 +93,11 @@ export const getDepartmentPayrollSummary = async (req: Request, res: Response) =
 
 export const getTimesheetProfitabilityReport = async (req: Request, res: Response) => {
   try {
-    const orgId = (req as any).org?._id || req.query.orgId || req.query.companyId;
-    const query: any = {};
-    if (orgId) {
-      query.orgId = orgId;
+    const orgId = resolveStrictOrgId(req);
+    if (!orgId) {
+      return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
     }
+    const query: any = { ...buildTenantFilter(orgId) };
     if (req.query.projectId) {
       query.projectId = req.query.projectId;
     }
@@ -124,16 +160,14 @@ export const getTimesheetProfitabilityReport = async (req: Request, res: Respons
 
 export const getStatutoryComplianceReport = async (req: Request, res: Response) => {
   try {
-    const orgId = (req as any).org?._id || req.query.orgId || req.query.companyId;
+    const orgId = resolveStrictOrgId(req);
+    if (!orgId) {
+      return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+    }
     const month = Number(req.query.month || new Date().getMonth() + 1);
     const year = Number(req.query.year || new Date().getFullYear());
 
-    const query: any = { month, year };
-    if (orgId) {
-      query.$or = [{ orgId }, { companyId: orgId }];
-    }
-
-    const payslips = await Payslip.find(query);
+    const payslips = await Payslip.find({ ...buildTenantFilter(orgId), month, year });
 
     let totalEPFEmployee = 0;
     let totalEPFEmployer = 0;
@@ -149,6 +183,18 @@ export const getStatutoryComplianceReport = async (req: Request, res: Response) 
       totalESIEmployer += p.esiEmployer || 0;
       totalPT += p.professionalTax || 0;
       totalTDS += p.tds || 0;
+    }
+
+    if (payslips.length === 0) {
+      const hrmsRecords = await HrmsSyncService.getHrmsPayrollRecords(orgId, { month, year, onlyCompleted: true });
+      for (const r of hrmsRecords as any[]) {
+        totalEPFEmployee += Number(r.pfDeduction || 0);
+        totalEPFEmployer += Number(r.employerPfContribution || 0);
+        totalESIEmployee += Number(r.esiDeduction || 0);
+        totalESIEmployer += Number(r.employerEsiContribution || 0);
+        totalPT += Number(r.ptDeduction || 0);
+        totalTDS += Number(r.taxDeducted || 0);
+      }
     }
 
     res.json({
@@ -186,7 +232,10 @@ export const getStatutoryComplianceReport = async (req: Request, res: Response) 
 
 export const getPayrollVarianceReport = async (req: Request, res: Response) => {
   try {
-    const orgId = (req as any).org?._id || req.query.orgId || req.query.companyId;
+    const orgId = resolveStrictOrgId(req);
+    if (!orgId) {
+      return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+    }
     const currentMonth = Number(req.query.currentMonth || new Date().getMonth() + 1);
     const currentYear = Number(req.query.currentYear || new Date().getFullYear());
 
@@ -197,17 +246,15 @@ export const getPayrollVarianceReport = async (req: Request, res: Response) => {
       previousYear = currentYear - 1;
     }
 
-    const currentBatch = await PayrollBatch.findOne({
-      $or: [{ orgId }, { companyId: orgId }],
-      month: currentMonth,
-      year: currentYear
-    });
+    const tenantFilter = buildTenantFilter(orgId);
+    let currentBatch: any = await PayrollBatch.findOne({ ...tenantFilter, month: currentMonth, year: currentYear });
+    let previousBatch: any = await PayrollBatch.findOne({ ...tenantFilter, month: previousMonth, year: previousYear });
 
-    const previousBatch = await PayrollBatch.findOne({
-      $or: [{ orgId }, { companyId: orgId }],
-      month: previousMonth,
-      year: previousYear
-    });
+    if (!currentBatch || !previousBatch) {
+      const hrmsBatches = await HrmsSyncService.getHrmsPayrollBatches(orgId, {});
+      if (!currentBatch) currentBatch = hrmsBatches.find((b: any) => b.month === currentMonth && b.year === currentYear) || null;
+      if (!previousBatch) previousBatch = hrmsBatches.find((b: any) => b.month === previousMonth && b.year === previousYear) || null;
+    }
 
     const currGross = currentBatch?.totalGrossPay || 0;
     const prevGross = previousBatch?.totalGrossPay || 0;

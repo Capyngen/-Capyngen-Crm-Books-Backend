@@ -59,13 +59,13 @@ const SalesOrderItemSchema = new Schema<ISalesOrderItem>({
 const SalesOrderSchema = new Schema<ISalesOrder>({
   orgId: { type: String },
   companyId: { type: String },
-  salesOrderNumber: { type: String, required: true, unique: true },
+  salesOrderNumber: { type: String, required: true },
   customer: { type: Schema.Types.ObjectId, ref: 'ClientAccount', required: true },
   salesOrderDate: { type: Date, required: true, default: Date.now },
   expectedShipmentDate: { type: Date },
   status: { 
     type: String, 
-    enum: ['Draft', 'Open', 'Confirmed', 'Closed', 'Cancelled', 'Invoiced'],
+    enum: ['Draft', 'Open', 'Confirmed', 'Closed', 'Cancelled', 'Invoiced', 'Fulfilled'],
     default: 'Open'
   },
   approvalStatus: {
@@ -98,5 +98,7 @@ const SalesOrderSchema = new Schema<ISalesOrder>({
   fulfillmentStatus: { type: String, enum: ['Unfulfilled', 'PartiallyFulfilled', 'Fulfilled'], default: 'Unfulfilled' },
   backorderOf: { type: Schema.Types.ObjectId, ref: 'SalesOrder' }
 }, { timestamps: true });
+
+SalesOrderSchema.index({ orgId: 1, salesOrderNumber: 1 }, { unique: true });
 
 export default mongoose.model<ISalesOrder>('SalesOrder', SalesOrderSchema);

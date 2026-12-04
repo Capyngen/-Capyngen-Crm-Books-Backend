@@ -11,14 +11,12 @@ import Expense from '../../books/models/Expense';
 import TimeEntryModel from '../../books/models/TimeEntry';
 import { BooksProject } from '../../books/models/Project';
 import mongoose from 'mongoose';
+import { resolveStrictOrgId } from '../../../core/utils/tenantFilter';
 
 const getOrgId = (req: Request): string => {
-  return (req as any).org?._id?.toString() || 
-         requestContext.getStore()?.orgId || 
-         (req as any).user?.currentOrgId?.toString() ||
-         (req.headers?.['x-org-id'] as string) || 
-         (req.query?.orgId as string) ||
-         'SYSTEM';
+  const orgId = resolveStrictOrgId(req);
+  if (!orgId) throw Object.assign(new Error('Unauthorized: Organization context is required'), { statusCode: 401 });
+  return orgId;
 };
 
 // CATEGORY 1: SUBSCRIPTION & MRR ANALYTICS

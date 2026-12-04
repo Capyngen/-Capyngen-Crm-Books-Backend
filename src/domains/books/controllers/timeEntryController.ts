@@ -1,21 +1,12 @@
 import { Request, Response } from 'express';
-import mongoose from 'mongoose';
 import TimeEntry from '../models/TimeEntry';
+import { buildTenantFilter, resolveStrictOrgId, scopedIdFilter } from '../../../core/utils/tenantFilter';
 
 export const getTimeEntries = async (req: Request, res: Response) => {
   try {
-    const orgId = String(
-      (req as any).org?._id ||
-      req.headers['x-org-id'] ||
-      req.headers['x-company-id'] ||
-      '6aa797278d301b4735f1d322'
-    );
-    const conditions: any[] = [{ orgId }, { companyId: orgId }];
-    if (mongoose.Types.ObjectId.isValid(orgId)) {
-      const objId = new mongoose.Types.ObjectId(orgId);
-      conditions.push({ orgId: objId }, { companyId: objId });
-    }
-    const filter = { $or: conditions };
+    const orgId = resolveStrictOrgId(req);
+    if (!orgId) return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+    const filter = buildTenantFilter(orgId);
 
     const entries = await TimeEntry.find(filter)
       .populate('project', 'projectName projectCode customer')
@@ -40,7 +31,9 @@ export const getTimeEntries = async (req: Request, res: Response) => {
 
 export const getTimeEntryById = async (req: Request, res: Response) => {
   try {
-    const entry = await TimeEntry.findById(req.params.id)
+    const orgId = resolveStrictOrgId(req);
+    if (!orgId) return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+    const entry = await TimeEntry.findOne(scopedIdFilter(String(req.params.id), orgId))
       .populate('project', 'projectName projectCode customer')
       .populate('projectId', 'projectName projectCode customer');
     if (!entry) return res.status(404).json({ message: 'Time Entry not found' });
@@ -58,7 +51,8 @@ export const getTimeEntryById = async (req: Request, res: Response) => {
 
 export const createTimeEntry = async (req: Request, res: Response) => {
   try {
-    const orgId = String((req as any).org?._id || req.headers['x-org-id'] || '6aa797278d301b4735f1d322');
+    const orgId = resolveStrictOrgId(req);
+    if (!orgId) return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
     const entry = new TimeEntry({
       ...req.body,
       companyId: orgId,
@@ -73,7 +67,13 @@ export const createTimeEntry = async (req: Request, res: Response) => {
 
 export const updateTimeEntry = async (req: Request, res: Response) => {
   try {
-    const updatedEntry = await TimeEntry.findByIdAndUpdate(req.params.id, req.body, { new: true });
+    const orgId = resolveStrictOrgId(req);
+    if (!orgId) return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+    const updatedEntry = await TimeEntry.findOneAndUpdate(
+      scopedIdFilter(String(req.params.id), orgId),
+      { ...req.body, orgId, companyId: orgId },
+      { new: true }
+    );
     if (!updatedEntry) return res.status(404).json({ message: 'Time Entry not found' });
     res.json(updatedEntry);
   } catch (error: any) {
@@ -83,7 +83,9 @@ export const updateTimeEntry = async (req: Request, res: Response) => {
 
 export const deleteTimeEntry = async (req: Request, res: Response) => {
   try {
-    const deletedEntry = await TimeEntry.findByIdAndDelete(req.params.id);
+    const orgId = resolveStrictOrgId(req);
+    if (!orgId) return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+    const deletedEntry = await TimeEntry.findOneAndDelete(scopedIdFilter(String(req.params.id), orgId));
     if (!deletedEntry) return res.status(404).json({ message: 'Time Entry not found' });
     res.json({ message: 'Time Entry deleted' });
   } catch (error) {

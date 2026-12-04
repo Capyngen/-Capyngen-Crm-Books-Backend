@@ -1,12 +1,12 @@
 import { Request, Response, NextFunction } from 'express';
 import { requestContext } from '../../../context';
 import { AdvancedReportsService } from '../../books/services/advancedReportsService';
+import { resolveStrictOrgId } from '../../../core/utils/tenantFilter';
 
 function resolveOrgId(req: Request): string {
-  return (req as any).org?._id?.toString() ||
-    (req.headers['x-org-id'] as string) ||
-    (req.headers['x-company-id'] as string) ||
-    '6aa797278d301b4735f1d322';
+  const orgId = resolveStrictOrgId(req);
+  if (!orgId) throw Object.assign(new Error('Unauthorized: Organization context is required'), { statusCode: 401 });
+  return orgId;
 }
 
 export const getInventorySummary = async (req: Request, res: Response, next: NextFunction) => {

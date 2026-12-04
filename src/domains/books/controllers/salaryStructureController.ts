@@ -2,13 +2,17 @@ import { Request, Response } from 'express';
 import SalaryStructure from '../models/SalaryStructure';
 import Employee from '../models/Employee';
 import { StatutoryComplianceService } from '../services/StatutoryComplianceService';
+import { buildTenantFilter, resolveStrictOrgId, scopedIdFilter } from '../../../core/utils/tenantFilter';
 
 export const createOrUpdateSalaryStructure = async (req: Request, res: Response) => {
   try {
-    const orgId = (req as any).org?._id || req.body.orgId || req.body.companyId || 'SYSTEM';
+    const orgId = resolveStrictOrgId(req);
+    if (!orgId) {
+      return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+    }
     const { employeeId } = req.body;
 
-    const emp = await Employee.findById(employeeId);
+    const emp = await Employee.findOne(scopedIdFilter(String(employeeId), orgId));
     if (!emp) {
       return res.status(404).json({ success: false, message: 'Employee not found' });
     }
@@ -59,9 +63,9 @@ export const createOrUpdateSalaryStructure = async (req: Request, res: Response)
     const gratuity = Math.round(basic * 0.0481);
     const totalEmployerContribution = epf.totalEmployerContribution + esi.employerESI + gratuity;
 
-    // Archive previous active structure
+    // Archive previous active structure (tenant-scoped)
     await SalaryStructure.updateMany(
-      { employeeId, status: 'Active' },
+      { ...buildTenantFilter(orgId), employeeId, status: 'Active' },
       { status: 'Archived' }
     );
 
@@ -116,8 +120,12 @@ export const createOrUpdateSalaryStructure = async (req: Request, res: Response)
 
 export const getSalaryStructureByEmployee = async (req: Request, res: Response) => {
   try {
+    const orgId = resolveStrictOrgId(req);
+    if (!orgId) {
+      return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+    }
     const { employeeId } = req.params;
-    const structure = await SalaryStructure.findOne({ employeeId, status: 'Active' });
+    const structure = await SalaryStructure.findOne({ ...buildTenantFilter(orgId), employeeId, status: 'Active' });
     if (!structure) {
       return res.status(404).json({ success: false, message: 'Active salary structure not found' });
     }
@@ -129,11 +137,11 @@ export const getSalaryStructureByEmployee = async (req: Request, res: Response) 
 
 export const getAllSalaryStructures = async (req: Request, res: Response) => {
   try {
-    const orgId = (req as any).org?._id || req.query.orgId || req.query.companyId;
-    const query: any = { status: 'Active' };
-    if (orgId) {
-      query.$or = [{ orgId }, { companyId: orgId }];
+    const orgId = resolveStrictOrgId(req);
+    if (!orgId) {
+      return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
     }
+    const query: any = { ...buildTenantFilter(orgId), status: 'Active' };
 
     const structures = await SalaryStructure.find(query).sort({ employeeCode: 1 });
     res.json({ success: true, data: structures, count: structures.length });

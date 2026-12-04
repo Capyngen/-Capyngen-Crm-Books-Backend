@@ -4,10 +4,11 @@ import Expense from '../models/Expense';
 import Bill from '../../inventory/models/Bill';
 import Invoice from '../../billing/models/Invoice';
 
+import { buildTenantFilter, resolveStrictOrgId } from '../../../core/utils/tenantFilter';
+
 export const getDocuments = async (req: Request, res: Response) => {
     try {
-        const orgId = (req as any).org?._id;
-        const tenantFilter = orgId ? { $or: [{ orgId }, { companyId: orgId }] } : {};
+        const tenantFilter = buildTenantFilter(req);
 
         const moduleType = (req.query.module as string) || 
             (req.baseUrl.includes('billing') ? 'billing' : req.baseUrl.includes('inventory') ? 'inventory' : 'books');
@@ -16,7 +17,7 @@ export const getDocuments = async (req: Request, res: Response) => {
             ? { $or: [{ module: 'books' }, { module: { $exists: false } }] }
             : { module: moduleType };
 
-        const docs = await BooksDocument.find({ ...tenantFilter, ...moduleQuery }).sort({ createdAt: -1 }).lean();
+        const docs = await BooksDocument.find({ $and: [tenantFilter, moduleQuery] }).sort({ createdAt: -1 }).lean();
 
         const existingNames = new Set(docs.map((d: any) => d.name));
         const autoSyncedDocs: any[] = [];
@@ -34,8 +35,10 @@ export const getDocuments = async (req: Request, res: Response) => {
             ];
             try {
                 const invoices = await Invoice.find({ 
-                    ...tenantFilter, 
-                    $or: [{ attachments: { $exists: true, $ne: [] } }, { fileUrl: { $exists: true, $ne: '' } }] 
+                    $and: [
+                        tenantFilter,
+                        { $or: [{ attachments: { $exists: true, $ne: [] } }, { fileUrl: { $exists: true, $ne: '' } }] }
+                    ]
                 }).lean();
                 invoices.forEach((inv: any) => {
                     const atts = Array.isArray(inv.attachments) ? inv.attachments : (inv.fileUrl ? [inv.fileUrl] : []);
@@ -74,8 +77,8 @@ export const getDocuments = async (req: Request, res: Response) => {
             // Books
             try {
                 const [bills, expenses] = await Promise.all([
-                    Bill.find({ ...tenantFilter, $or: [{ attachments: { $exists: true, $ne: [] } }, { receiptUrl: { $exists: true, $ne: '' } }] }).lean(),
-                    Expense.find({ ...tenantFilter, receiptUrl: { $exists: true, $ne: '' } }).lean()
+                    Bill.find({ $and: [tenantFilter, { $or: [{ attachments: { $exists: true, $ne: [] } }, { receiptUrl: { $exists: true, $ne: '' } }] }] }).lean(),
+                    Expense.find({ $and: [tenantFilter, { receiptUrl: { $exists: true, $ne: '' } }] }).lean()
                 ]);
 
                 bills.forEach((b: any) => {

@@ -8,15 +8,17 @@ import { SalesOrderFulfillmentService } from '../services/SalesOrderFulfillmentS
 import { ApprovalWorkflowService } from '../../../core/services/ApprovalWorkflowService';
 import { PostingEngine } from '../../books/services/PostingEngine';
 import Item from '../../inventory/models/Item';
+import { buildTenantFilter, scopedIdFilter } from '../../../core/utils/tenantFilter';
 
 export const createSalesOrder = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { orgId, user, userId, userRole, roleId } = await ApprovalWorkflowService.resolveUserContext(req);
+    if (!orgId) return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
 
     let salesOrderNumber = req.body.salesOrderNumber;
     
     if (!salesOrderNumber) {
-      let nextNum = (await SalesOrder.countDocuments()) + 1;
+      let nextNum = (await SalesOrder.countDocuments(buildTenantFilter(orgId))) + 1;
       let isUnique = false;
       while (!isUnique) {
         salesOrderNumber = `SO-${String(nextNum).padStart(5, '0')}`;
@@ -109,8 +111,6 @@ export const createSalesOrder = async (req: Request, res: Response, next: NextFu
   }
 };
 
-import { buildTenantFilter } from '../../../core/utils/tenantFilter';
-
 export const getSalesOrders = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const tenantFilter = buildTenantFilter(req);
@@ -199,7 +199,8 @@ export const fulfillSalesOrder = async (req: Request, res: Response, next: NextF
 export const convertToDeliveryChallan = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { orgId, user, userId } = await ApprovalWorkflowService.resolveUserContext(req);
-    const so = await SalesOrder.findById(req.params.id);
+    if (!orgId) return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+    const so = await SalesOrder.findOne(scopedIdFilter(String(req.params.id), orgId));
     if (!so) return res.status(404).json({ success: false, message: 'Sales Order not found' });
 
     let nextNum = (await DeliveryChallan.countDocuments({ $or: [{ orgId }, { companyId: orgId }] })) + 1;
@@ -238,13 +239,15 @@ export const convertToDeliveryChallan = async (req: Request, res: Response, next
       createdBy: userId
     });
 
-    // Physical stock deduction & release committed stock
+    // Physical stock deduction & release committed stock (tenant scoped)
+    const soFilter = buildTenantFilter(orgId);
     for (const line of dcItems) {
       if (line.item) {
         const qty = Number(line.quantity || 0);
-        await Item.findByIdAndUpdate(line.item, {
-          $inc: { stock: -qty, currentStock: -qty, stockQuantity: -qty, committedStock: -qty }
-        });
+        await Item.findOneAndUpdate(
+          { _id: line.item, ...soFilter },
+          { $inc: { stock: -qty, currentStock: -qty, stockQuantity: -qty, stockOnHand: -qty, committedStock: -qty } }
+        );
       }
     }
 
@@ -266,7 +269,8 @@ export const convertToDeliveryChallan = async (req: Request, res: Response, next
 export const convertToInvoice = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { orgId, user, userId } = await ApprovalWorkflowService.resolveUserContext(req);
-    const so = await SalesOrder.findById(req.params.id);
+    if (!orgId) return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+    const so = await SalesOrder.findOne(scopedIdFilter(String(req.params.id), orgId));
     if (!so) return res.status(404).json({ success: false, message: 'Sales Order not found' });
 
     let nextNum = (await Invoice.countDocuments({ $or: [{ orgId }, { companyId: orgId }] })) + 1;

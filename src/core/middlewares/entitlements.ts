@@ -335,3 +335,31 @@ export const requireModule = (key: string) => (req: Request, res: Response, next
   }
   return res.status(403).json({ success: false, message: `Module '${key}' not in plan` });
 };
+
+/**
+ * Enforces that the requested product (e.g., 'inventory', 'accounts', 'billing')
+ * is actively included in the tenant's Orinite subscribed products list.
+ */
+export const requireProduct = (requiredProduct: string) => (req: Request, res: Response, next: NextFunction) => {
+  const tenant = (req as any).tenant;
+  if (!tenant) {
+    return res.status(403).json({ success: false, message: 'Workspace entitlement context missing' });
+  }
+  const normalizedRequired = normalizeEntitlementProduct(requiredProduct);
+  const products: string[] = Array.isArray(tenant.products)
+    ? tenant.products.map((p: string) => normalizeEntitlementProduct(p))
+    : [];
+
+  if (tenant.subscription?.locked) {
+    return res.status(403).json({ success: false, message: 'Workspace subscription is locked' });
+  }
+
+  if (products.includes(normalizedRequired)) {
+    return next();
+  }
+
+  return res.status(403).json({
+    success: false,
+    message: `Product '${requiredProduct}' is not included in your active subscription plan.`,
+  });
+};

@@ -6,6 +6,7 @@ import Invoice from '../models/Invoice';
 import Item from '../../inventory/models/Item';
 import { PostingEngine } from '../../books/services/PostingEngine';
 import { ApprovalWorkflowService } from '../../../core/services/ApprovalWorkflowService';
+import { buildTenantFilter, scopedIdFilter } from '../../../core/utils/tenantFilter';
 
 export const createQuote = async (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -82,8 +83,6 @@ export const createQuote = async (req: Request, res: Response, next: NextFunctio
   }
 };
 
-import { buildTenantFilter } from '../../../core/utils/tenantFilter';
-
 export const getQuotes = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const tenantFilter = buildTenantFilter(req);
@@ -149,7 +148,8 @@ export const deleteQuote = async (req: Request, res: Response, next: NextFunctio
 export const convertToSalesOrder = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { orgId, user, userId } = await ApprovalWorkflowService.resolveUserContext(req);
-    const quote = await Quote.findById(req.params.id);
+    if (!orgId) return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+    const quote = await Quote.findOne(scopedIdFilter(String(req.params.id), orgId));
     if (!quote) return res.status(404).json({ success: false, message: 'Quote not found' });
 
     let nextNum = (await SalesOrder.countDocuments({ $or: [{ orgId }, { companyId: orgId }] })) + 1;
@@ -192,12 +192,14 @@ export const convertToSalesOrder = async (req: Request, res: Response, next: Nex
     quote.salesOrderId = (so as any)._id;
     await quote.save();
 
-    // Increment committed stock
+    // Increment committed stock (tenant scoped)
+    const itemTenantFilter = buildTenantFilter(orgId);
     for (const line of soItems) {
       if (line.item) {
-        await Item.findByIdAndUpdate(line.item, {
-          $inc: { committedStock: Number(line.quantity || 0) }
-        });
+        await Item.findOneAndUpdate(
+          { _id: line.item, ...itemTenantFilter },
+          { $inc: { committedStock: Number(line.quantity || 0) } }
+        );
       }
     }
 
@@ -211,7 +213,8 @@ export const convertToSalesOrder = async (req: Request, res: Response, next: Nex
 export const convertToInvoice = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { orgId, user, userId } = await ApprovalWorkflowService.resolveUserContext(req);
-    const quote = await Quote.findById(req.params.id);
+    if (!orgId) return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+    const quote = await Quote.findOne(scopedIdFilter(String(req.params.id), orgId));
     if (!quote) return res.status(404).json({ success: false, message: 'Quote not found' });
 
     let nextNum = (await Invoice.countDocuments({ $or: [{ orgId }, { companyId: orgId }] })) + 1;

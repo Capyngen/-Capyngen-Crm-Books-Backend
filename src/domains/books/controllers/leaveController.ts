@@ -2,13 +2,17 @@ import { Request, Response } from 'express';
 import { LeaveApplication, LeaveBalance } from '../models/Leave';
 import Employee from '../models/Employee';
 import Attendance from '../models/Attendance';
+import { buildTenantFilter, resolveStrictOrgId, scopedIdFilter } from '../../../core/utils/tenantFilter';
 
 export const applyLeave = async (req: Request, res: Response) => {
   try {
-    const orgId = (req as any).org?._id || req.body.orgId || req.body.companyId || 'SYSTEM';
+    const orgId = resolveStrictOrgId(req);
+    if (!orgId) {
+      return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+    }
     const { employeeId, leaveType, startDate, endDate, totalDays, reason } = req.body;
 
-    const emp = await Employee.findById(employeeId);
+    const emp = await Employee.findOne(scopedIdFilter(String(employeeId), orgId));
     if (!emp) {
       return res.status(404).json({ success: false, message: 'Employee not found' });
     }
@@ -36,11 +40,11 @@ export const applyLeave = async (req: Request, res: Response) => {
 
 export const getLeaveApplications = async (req: Request, res: Response) => {
   try {
-    const orgId = (req as any).org?._id || req.query.orgId || req.query.companyId;
-    const query: any = {};
-    if (orgId) {
-      query.$or = [{ orgId }, { companyId: orgId }];
+    const orgId = resolveStrictOrgId(req);
+    if (!orgId) {
+      return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
     }
+    const query: any = { ...buildTenantFilter(orgId) };
 
     if (req.query.employeeId) {
       query.employeeId = req.query.employeeId;
@@ -58,10 +62,14 @@ export const getLeaveApplications = async (req: Request, res: Response) => {
 
 export const approveLeave = async (req: Request, res: Response) => {
   try {
+    const orgId = resolveStrictOrgId(req);
+    if (!orgId) {
+      return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+    }
     const { id } = req.params;
     const approver = req.body.approvedBy || (req as any).user?.email || 'HR Admin';
 
-    const app = await LeaveApplication.findById(id);
+    const app = await LeaveApplication.findOne(scopedIdFilter(String(id), orgId));
     if (!app) {
       return res.status(404).json({ success: false, message: 'Leave application not found' });
     }
@@ -127,10 +135,14 @@ export const approveLeave = async (req: Request, res: Response) => {
 
 export const rejectLeave = async (req: Request, res: Response) => {
   try {
+    const orgId = resolveStrictOrgId(req);
+    if (!orgId) {
+      return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+    }
     const { id } = req.params;
     const { rejectionReason, approvedBy } = req.body;
 
-    const app = await LeaveApplication.findById(id);
+    const app = await LeaveApplication.findOne(scopedIdFilter(String(id), orgId));
     if (!app) {
       return res.status(404).json({ success: false, message: 'Leave application not found' });
     }
@@ -149,15 +161,22 @@ export const rejectLeave = async (req: Request, res: Response) => {
 
 export const getLeaveBalances = async (req: Request, res: Response) => {
   try {
-    const employeeId = req.params.employeeId || req.query.employeeId;
+    const orgId = resolveStrictOrgId(req);
+    if (!orgId) {
+      return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+    }
+    const employeeId = String(req.params.employeeId || req.query.employeeId || '');
+    if (!employeeId) {
+      return res.status(400).json({ success: false, message: 'employeeId is required' });
+    }
     const year = Number(req.query.year || new Date().getFullYear());
 
-    let balance = await LeaveBalance.findOne({ employeeId, year });
+    let balance = await LeaveBalance.findOne({ ...buildTenantFilter(orgId), employeeId, year });
     if (!balance) {
-      const emp = await Employee.findById(employeeId);
+      const emp = await Employee.findOne(scopedIdFilter(employeeId, orgId));
       balance = new LeaveBalance({
-        orgId: emp?.orgId || 'SYSTEM',
-        companyId: emp?.companyId || 'SYSTEM',
+        orgId: emp?.orgId || orgId,
+        companyId: emp?.companyId || orgId,
         employeeId,
         year
       });

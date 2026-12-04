@@ -27,8 +27,40 @@ import { buildTenantFilter } from '../../../core/utils/tenantFilter';
 export const getVendors = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const tenantFilter = buildTenantFilter(req);
-    const docs = await Vendor.find(tenantFilter).sort({ createdAt: -1 });
-    res.status(200).json({ success: true, count: docs.length, data: docs });
+    const [docs, openBills, vendorCredits] = await Promise.all([
+      Vendor.find(tenantFilter).sort({ createdAt: -1 }).lean(),
+      Bill.find({ ...tenantFilter, status: { $nin: ['Draft', 'Void', 'Paid'] } }).select('vendorId balanceDue totalAmount total').lean(),
+      VendorCredit.find({ ...tenantFilter, status: { $nin: ['Draft', 'Void', 'Closed'] } }).select('vendorId remainingCredits totalAmount total').lean()
+    ]);
+
+    const payableMap = new Map<string, number>();
+    for (const b of openBills as any[]) {
+      const vId = String(b.vendorId || '');
+      if (!vId) continue;
+      const due = Math.max(0, Number(b.balanceDue ?? b.totalAmount ?? b.total ?? 0));
+      payableMap.set(vId, (payableMap.get(vId) || 0) + due);
+    }
+
+    const creditMap = new Map<string, number>();
+    for (const vc of vendorCredits as any[]) {
+      const vId = String(vc.vendorId || '');
+      if (!vId) continue;
+      const rem = Math.max(0, Number(vc.remainingCredits ?? vc.totalAmount ?? vc.total ?? 0));
+      creditMap.set(vId, (creditMap.get(vId) || 0) + rem);
+    }
+
+    const enriched = docs.map((v: any) => {
+      const vId = String(v._id);
+      const payable = (payableMap.get(vId) || 0) + Number(v.openingBalance || 0);
+      return {
+        ...v,
+        outstandingPayable: payable,
+        payables: payable,
+        unusedCredits: creditMap.get(vId) || 0
+      };
+    });
+
+    res.status(200).json({ success: true, count: enriched.length, data: enriched });
   } catch (error) {
     next(error);
   }
@@ -42,11 +74,26 @@ export const getVendorById = async (req: Request, res: Response, next: NextFunct
     const filter = Object.keys(tenantFilter).length > 0 
       ? { _id: req.params.id, ...tenantFilter }
       : { _id: req.params.id };
-    const doc = await Vendor.findOne(filter);
+    const doc = await Vendor.findOne(filter).lean();
     if (!doc) {
       return res.status(404).json({ success: false, message: 'Vendor not found' });
     }
-    res.status(200).json({ success: true, data: doc });
+    const [openBills, vendorCredits] = await Promise.all([
+      Bill.find({ ...tenantFilter, vendorId: doc._id, status: { $nin: ['Draft', 'Void', 'Paid'] } }).select('balanceDue totalAmount total').lean(),
+      VendorCredit.find({ ...tenantFilter, vendorId: doc._id, status: { $nin: ['Draft', 'Void', 'Closed'] } }).select('remainingCredits totalAmount total').lean()
+    ]);
+    const billDue = openBills.reduce((s: number, b: any) => s + Math.max(0, Number(b.balanceDue ?? b.totalAmount ?? b.total ?? 0)), 0);
+    const unusedCredits = vendorCredits.reduce((s: number, vc: any) => s + Math.max(0, Number(vc.remainingCredits ?? vc.totalAmount ?? vc.total ?? 0)), 0);
+    const payable = billDue + Number((doc as any).openingBalance || 0);
+    res.status(200).json({
+      success: true,
+      data: {
+        ...doc,
+        outstandingPayable: payable,
+        payables: payable,
+        unusedCredits
+      }
+    });
   } catch (error) {
     next(error);
   }

@@ -5,19 +5,23 @@ import { PostingEngine } from '../../books/services/PostingEngine';
 import { Request, Response, NextFunction } from 'express';
 import CreditNote from '../models/CreditNote';
 import { ApprovalWorkflowService } from '../../../core/services/ApprovalWorkflowService';
+import { buildTenantFilter, scopedIdFilter } from '../../../core/utils/tenantFilter';
 
 export const createCreditNote = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { orgId, user, userId, userRole, roleId } = await ApprovalWorkflowService.resolveUserContext(req);
+    if (!orgId) {
+      return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+    }
 
     let creditNoteNumber = req.body.creditNoteNumber;
     
     if (!creditNoteNumber) {
-      let nextNum = (await CreditNote.countDocuments()) + 1;
+      let nextNum = (await CreditNote.countDocuments(buildTenantFilter(orgId))) + 1;
       let isUnique = false;
       while (!isUnique) {
         creditNoteNumber = `CN-${String(nextNum).padStart(5, '0')}`;
-        const exists = await CreditNote.findOne({ creditNoteNumber, $or: [{ orgId }, { companyId: orgId }] });
+        const exists = await CreditNote.findOne({ creditNoteNumber, ...buildTenantFilter(orgId) });
         if (exists) {
           nextNum++;
         } else {
@@ -26,9 +30,9 @@ export const createCreditNote = async (req: Request, res: Response, next: NextFu
       }
     }
     
-    // Inherit salesperson from Invoice if linked
+    // Inherit salesperson from Invoice if linked (tenant-scoped)
     if (req.body.invoiceId && !req.body.salesperson) {
-      const originalInvoice = await Invoice.findById(req.body.invoiceId).lean();
+      const originalInvoice = await Invoice.findOne(scopedIdFilter(String(req.body.invoiceId), orgId)).lean();
       if (originalInvoice && (originalInvoice as any).salesperson) {
         req.body.salesperson = (originalInvoice as any).salesperson;
       }

@@ -67,7 +67,7 @@ const QuoteItemSchema = new Schema<IQuoteItem>({
 const QuoteSchema = new Schema<IQuote>({
   orgId: { type: String },
   companyId: { type: String },
-  quoteNumber: { type: String, required: true, unique: true },
+  quoteNumber: { type: String, required: true },
   customer: { type: Schema.Types.ObjectId, ref: 'ClientAccount', required: true },
   quoteDate: { type: Date, required: true, default: Date.now },
   expiryDate: { type: Date },
@@ -134,5 +134,7 @@ const QuoteSchema = new Schema<IQuote>({
     documentHash: String
   }
 }, { timestamps: true });
+
+QuoteSchema.index({ orgId: 1, quoteNumber: 1 }, { unique: true });
 
 export default mongoose.model<IQuote>('Quote', QuoteSchema);

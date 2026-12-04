@@ -37,7 +37,7 @@ const FixedAssetSchema = new Schema<IFixedAsset>(
   {
     orgId: { type: String, required: true, index: true },
     assetName: { type: String, required: true },
-    assetNumber: { type: String, required: true, unique: true },
+    assetNumber: { type: String, required: true },
     categoryId: { type: Schema.Types.ObjectId, ref: 'AssetCategory', required: true },
     
     purchaseDate: { type: Date, required: true },
@@ -62,6 +62,8 @@ const FixedAssetSchema = new Schema<IFixedAsset>(
   },
   { timestamps: true }
 );
+
+FixedAssetSchema.index({ orgId: 1, assetNumber: 1 }, { unique: true });
 
 export const FixedAsset = mongoose.models.FixedAsset || mongoose.model<IFixedAsset>('FixedAsset', FixedAssetSchema);
 export default FixedAsset;

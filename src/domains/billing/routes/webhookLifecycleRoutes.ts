@@ -3,19 +3,17 @@ import crypto from 'crypto';
 import { WebhookSubscription, WebhookDeliveryLog, LifecycleEvent } from '../../../core/models/WebhookSubscription';
 import ExpenseModel from '../../books/models/Expense';
 import Journal from '../../books/models/Journal';
+import { resolveStrictOrgId } from '../../../core/utils/tenantFilter';
 
 const router = Router();
 
-// Helper to resolve orgId
+// Helper to resolve strict tenant orgId
 const resolveOrgId = (req: Request): string => {
-  return (
-    (req.headers['x-org-id'] as string) ||
-    (req.headers['x-company-id'] as string) ||
-    (req as any).user?.organizationId ||
-    (req as any).user?.companyId ||
-    (req as any).organizationId ||
-    '6aa797278d301b4735f1d322' // Default to Spinny tenant
-  );
+  const orgId = resolveStrictOrgId(req);
+  if (!orgId) {
+    throw Object.assign(new Error('Unauthorized: Organization context is required'), { statusCode: 401 });
+  }
+  return orgId;
 };
 
 // -------------------------------------------------------------
@@ -144,7 +142,7 @@ router.post('/subscriptions/:id/test-ping', async (req: Request, res: Response) 
       organizationId: orgId,
       data: {
         message: 'Ping verification from Enterprise ERP Lifecycle Engine',
-        tenant: 'Spinny',
+        tenant: orgId,
         activeEvents: sub.events
       }
     };
@@ -349,14 +347,14 @@ router.post('/emit', async (req: Request, res: Response) => {
 router.post('/inbound/payroll', async (req: Request, res: Response) => {
   try {
     const orgId = resolveOrgId(req);
-    const { payrollCycle, totalSalary, employeeCount, disbursementDate } = req.body;
+    const { payrollCycle, totalSalary, employeeCount, disbursementDate, paidThrough } = req.body;
 
     const amount = Number(totalSalary) || 0;
     if (amount <= 0) {
       return res.status(400).json({ success: false, message: 'Valid totalSalary is required' });
     }
 
-    // Auto-create Direct Expense in Spinny DB
+    // Auto-create Direct Expense strictly in caller tenant DB
     const createdExpense = await ExpenseModel.create({
       orgId,
       companyId: orgId,
@@ -368,7 +366,7 @@ router.post('/inbound/payroll', async (req: Request, res: Response) => {
       status: 'Reimbursed',
       billable: false,
       notes: `Auto-generated via HRMS Payroll Finalized Inbound Webhook [Cycle: ${payrollCycle || 'Current'}, Employees: ${employeeCount || 'All'}]`,
-      paidThrough: 'HDFC Corporate Payroll Account'
+      paidThrough: paidThrough || 'Corporate Payroll Account'
     });
 
     // Record Lifecycle Event

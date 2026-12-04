@@ -23,8 +23,8 @@ export const createCustomer = async (req: Request, res: Response, next: NextFunc
     
     const customer = await Customer.create(payload);
     
-    if (customer.openingBalance && customer.openingBalance > 0) {
-      const payloadEvent = { customerId: customer._id.toString(), companyId: orgId || 'SYSTEM', openingBalance: customer.openingBalance };
+    if (customer.openingBalance && customer.openingBalance > 0 && orgId) {
+      const payloadEvent = { customerId: customer._id.toString(), companyId: String(orgId), openingBalance: customer.openingBalance };
       await PostingEngine.handleEvent('CUSTOMER_OPENING_BALANCE', payloadEvent);
     }
 
@@ -40,9 +40,55 @@ export const getCustomers = async (req: Request, res: Response, next: NextFuncti
   try {
     const tenantFilter = buildTenantFilter(req);
 
-    const customers = await Customer.find(tenantFilter).sort({ createdAt: -1 }).lean();
-    
-    res.status(200).json({ success: true, count: customers.length, data: customers });
+    const [customers, openInvoices, payments, creditNotes] = await Promise.all([
+      Customer.find(tenantFilter).sort({ createdAt: -1 }).lean(),
+      Invoice.find({
+        ...tenantFilter,
+        status: { $nin: ['Draft', 'Void', 'Paid'] }
+      }).select('customer balanceDue total').lean(),
+      PaymentReceived.find(tenantFilter).select('customer amount amountUsed unusedAmount invoices').lean(),
+      CreditNote.find({ ...tenantFilter, status: { $nin: ['Draft', 'Void', 'Closed'] } }).select('customer remainingCredits total').lean()
+    ]);
+
+    const receivableMap = new Map<string, number>();
+    for (const inv of openInvoices as any[]) {
+      const cId = String(inv.customer || '');
+      if (!cId) continue;
+      const due = Number(inv.balanceDue ?? inv.total ?? 0);
+      if (due > 0) receivableMap.set(cId, (receivableMap.get(cId) || 0) + due);
+    }
+
+    const creditMap = new Map<string, number>();
+    for (const p of payments as any[]) {
+      const cId = String(p.customer || '');
+      if (!cId) continue;
+      const used = p.amountUsed !== undefined
+        ? Number(p.amountUsed)
+        : (p.invoices || []).reduce((s: number, li: any) => s + Number(li.amountApplied || 0), 0);
+      const unused = Math.max(0, Number(p.amount || 0) - used);
+      if (unused > 0) creditMap.set(cId, (creditMap.get(cId) || 0) + unused);
+    }
+    for (const cn of creditNotes as any[]) {
+      const cId = String(cn.customer || '');
+      if (!cId) continue;
+      const rem = Number(cn.remainingCredits ?? cn.total ?? 0);
+      if (rem > 0) creditMap.set(cId, (creditMap.get(cId) || 0) + rem);
+    }
+
+    const enriched = customers.map((c: any) => {
+      const cId = String(c._id);
+      const opening = Number(c.openingBalance || 0);
+      const outstanding = (receivableMap.get(cId) || 0) + opening;
+      const unusedCredits = creditMap.get(cId) || 0;
+      return {
+        ...c,
+        outstandingReceivable: outstanding,
+        receivables: outstanding,
+        unusedCredits
+      };
+    });
+
+    res.status(200).json({ success: true, count: enriched.length, data: enriched });
   } catch (error) {
     next(error);
   }
@@ -69,7 +115,33 @@ export const getCustomerById = async (req: Request, res: Response, next: NextFun
     if (!customer) {
       return res.status(404).json({ success: false, message: 'Customer not found' });
     }
-    res.status(200).json({ success: true, data: customer });
+
+    const cid = String(customer._id);
+    const [openInvoices, payments, creditNotes] = await Promise.all([
+      Invoice.find({ ...tenantFilter, customer: customer._id, status: { $nin: ['Draft', 'Void', 'Paid'] } }).select('balanceDue total').lean(),
+      PaymentReceived.find({ ...tenantFilter, customer: customer._id }).select('amount amountUsed invoices').lean(),
+      CreditNote.find({ ...tenantFilter, customer: customer._id, status: { $nin: ['Draft', 'Void', 'Closed'] } }).select('remainingCredits total').lean()
+    ]);
+
+    const invoiceDue = openInvoices.reduce((s: number, i: any) => s + Math.max(0, Number(i.balanceDue ?? i.total ?? 0)), 0);
+    const unusedPayments = payments.reduce((s: number, p: any) => {
+      const used = p.amountUsed !== undefined
+        ? Number(p.amountUsed)
+        : (p.invoices || []).reduce((acc: number, li: any) => acc + Number(li.amountApplied || 0), 0);
+      return s + Math.max(0, Number(p.amount || 0) - used);
+    }, 0);
+    const openCredits = creditNotes.reduce((s: number, cn: any) => s + Math.max(0, Number(cn.remainingCredits ?? cn.total ?? 0)), 0);
+
+    const outstanding = invoiceDue + Number(customer.openingBalance || 0);
+    const enriched = {
+      ...customer,
+      id: cid,
+      outstandingReceivable: outstanding,
+      receivables: outstanding,
+      unusedCredits: unusedPayments + openCredits
+    };
+
+    res.status(200).json({ success: true, data: enriched });
   } catch (error) {
     next(error);
   }
@@ -518,10 +590,13 @@ export const getCustomerCreditNotes = async (req: Request, res: Response, next: 
 
 export const getCustomerPortalLink = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const customer = await findCustomerById(String(req.params.id || ""));
+    const tenantFilter = buildTenantFilter(req);
+    const customer = await findCustomerById(String(req.params.id || ''), tenantFilter);
     if (!customer) return res.status(404).json({ success: false, message: 'Customer not found' });
-    const host = req.get('host') || 'localhost:5173';
-    const link = `http://${host}/portal/auth?token=cust_${customer._id}`;
+
+    const { CustomerPortalService } = await import('../services/CustomerPortalService');
+    const host = (req.headers.origin as string) || (req.get('host') ? `${req.protocol}://${req.get('host')}` : process.env.FRONTEND_URL || '');
+    const link = await CustomerPortalService.generateSecurePortalLink(customer._id.toString(), tenantFilter, host);
     res.status(200).json({ success: true, link, url: link });
   } catch (error) { next(error); }
 };

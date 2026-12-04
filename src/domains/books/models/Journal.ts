@@ -48,7 +48,7 @@ const JournalSchema = new Schema<IJournal>(
     date: { type: Date, required: true },
     reverseJournalDate: { type: Date },
     publishReverseOnlyOnDate: { type: Boolean, default: false },
-    journalNumber: { type: String, required: true, unique: true },
+    journalNumber: { type: String, required: true },
     referenceNumber: { type: String },
     notes: { type: String, required: true },
     reportingMethod: { type: String, enum: ['accrual', 'cash', 'both'], required: true },
@@ -64,7 +64,8 @@ const JournalSchema = new Schema<IJournal>(
   { timestamps: true }
 );
 
-// Indexes for fast lookup of reversals
+// Indexes for fast lookup of reversals & tenant-scoped journal numbers
+JournalSchema.index({ orgId: 1, journalNumber: 1 }, { unique: true });
 JournalSchema.index({ orgId: 1, date: -1 });
 JournalSchema.index({ reversalOfId: 1 });
 

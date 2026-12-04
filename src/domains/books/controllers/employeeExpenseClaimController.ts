@@ -2,20 +2,23 @@ import { Request, Response } from 'express';
 import EmployeeExpenseClaim from '../models/EmployeeExpenseClaim';
 import Employee from '../models/Employee';
 import { PostingEngine } from '../services/PostingEngine';
+import { buildTenantFilter, resolveStrictOrgId, scopedIdFilter } from '../../../core/utils/tenantFilter';
+import { HrmsSyncService } from '../services/HrmsSyncService';
 
 export const createClaim = async (req: Request, res: Response) => {
   try {
-    const orgId = (req as any).org?._id || req.body.orgId || req.body.companyId || 'SYSTEM';
+    const orgId = resolveStrictOrgId(req);
+    if (!orgId) {
+      return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+    }
     const { employeeId, title, items, advanceAdjusted, reimbursementMethod, notes } = req.body;
 
-    const emp = await Employee.findById(employeeId);
+    const emp = await Employee.findOne(scopedIdFilter(String(employeeId), orgId));
     if (!emp) {
       return res.status(404).json({ success: false, message: 'Employee not found' });
     }
 
-    const count = await EmployeeExpenseClaim.countDocuments({
-      $or: [{ orgId }, { companyId: orgId }]
-    });
+    const count = await EmployeeExpenseClaim.countDocuments(buildTenantFilter(orgId));
     const claimNumber = `EXP-CLM-${new Date().getFullYear()}-${String(count + 1).padStart(4, '0')}`;
 
     const parsedItems = Array.isArray(items) ? items : [];
@@ -62,20 +65,31 @@ export const createClaim = async (req: Request, res: Response) => {
 
 export const getClaims = async (req: Request, res: Response) => {
   try {
-    const orgId = (req as any).org?._id || req.query.orgId || req.query.companyId;
-    const query: any = {};
-    if (orgId) {
-      query.$or = [{ orgId }, { companyId: orgId }];
-    }
-    if (req.query.employeeId) {
-      query.employeeId = req.query.employeeId;
-    }
-    if (req.query.status) {
-      query.status = req.query.status;
+    const orgId = resolveStrictOrgId(req);
+    if (!orgId) {
+      return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
     }
 
-    const claims = await EmployeeExpenseClaim.find(query).sort({ createdAt: -1 });
-    res.json({ success: true, data: claims, count: claims.length });
+    const andConditions: any[] = [buildTenantFilter(orgId)];
+    if (req.query.employeeId) {
+      andConditions.push({ employeeId: req.query.employeeId });
+    }
+    if (req.query.status) {
+      andConditions.push({ status: req.query.status });
+    }
+
+    const [nativeClaims, hrmsClaims] = await Promise.all([
+      EmployeeExpenseClaim.find({ $and: andConditions }).sort({ createdAt: -1 }).lean(),
+      HrmsSyncService.getHrmsExpenseClaims(orgId, {
+        employeeId: req.query.employeeId ? String(req.query.employeeId) : undefined,
+        status: req.query.status ? String(req.query.status) : undefined,
+      })
+    ]);
+
+    const merged = [...nativeClaims, ...hrmsClaims].sort(
+      (a: any, b: any) => new Date(b.createdAt || b.expenseDate).getTime() - new Date(a.createdAt || a.expenseDate).getTime()
+    );
+    res.json({ success: true, data: merged, count: merged.length });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message || 'Server Error' });
   }
@@ -83,7 +97,7 @@ export const getClaims = async (req: Request, res: Response) => {
 
 export const getClaimById = async (req: Request, res: Response) => {
   try {
-    const claim = await EmployeeExpenseClaim.findById(req.params.id);
+    const claim = await EmployeeExpenseClaim.findOne(scopedIdFilter(String(req.params.id), req));
     if (!claim) {
       return res.status(404).json({ success: false, message: 'Expense claim not found' });
     }
@@ -95,7 +109,9 @@ export const getClaimById = async (req: Request, res: Response) => {
 
 export const submitClaim = async (req: Request, res: Response) => {
   try {
-    const claim = await EmployeeExpenseClaim.findById(req.params.id);
+    const orgId = resolveStrictOrgId(req);
+    if (!orgId) return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+    const claim = await EmployeeExpenseClaim.findOne(scopedIdFilter(String(req.params.id), orgId));
     if (!claim) return res.status(404).json({ success: false, message: 'Claim not found' });
 
     claim.status = 'Submitted';
@@ -117,7 +133,9 @@ export const submitClaim = async (req: Request, res: Response) => {
 
 export const managerApproveClaim = async (req: Request, res: Response) => {
   try {
-    const claim = await EmployeeExpenseClaim.findById(req.params.id);
+    const orgId = resolveStrictOrgId(req);
+    if (!orgId) return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+    const claim = await EmployeeExpenseClaim.findOne(scopedIdFilter(String(req.params.id), orgId));
     if (!claim) return res.status(404).json({ success: false, message: 'Claim not found' });
 
     claim.status = 'Manager_Approved';
@@ -139,7 +157,9 @@ export const managerApproveClaim = async (req: Request, res: Response) => {
 
 export const financeApproveClaim = async (req: Request, res: Response) => {
   try {
-    const claim = await EmployeeExpenseClaim.findById(req.params.id);
+    const orgId = resolveStrictOrgId(req);
+    if (!orgId) return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+    const claim = await EmployeeExpenseClaim.findOne(scopedIdFilter(String(req.params.id), orgId));
     if (!claim) return res.status(404).json({ success: false, message: 'Claim not found' });
 
     claim.status = 'Finance_Approved';
@@ -175,7 +195,9 @@ export const financeApproveClaim = async (req: Request, res: Response) => {
 
 export const reimburseClaim = async (req: Request, res: Response) => {
   try {
-    const claim = await EmployeeExpenseClaim.findById(req.params.id);
+    const orgId = resolveStrictOrgId(req);
+    if (!orgId) return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+    const claim = await EmployeeExpenseClaim.findOne(scopedIdFilter(String(req.params.id), orgId));
     if (!claim) return res.status(404).json({ success: false, message: 'Claim not found' });
     if (claim.status !== 'Finance_Approved') {
       return res.status(400).json({ success: false, message: 'Claim must be approved by finance before reimbursement' });

@@ -519,11 +519,11 @@ export class InventoryReportsService {
             referenceNumber: adj.adjustmentNumber || adj.referenceNumber || 'ADJ',
             date: adj.date || adj.createdAt,
             reason: adj.reason || 'Annual Stock Reconciliation Verification',
-            itemName: line.name || line.itemName || 'Spinny Telematics OBD-II GPS Tracker',
-            sku: line.sku || 'SPINNY-OBD-01',
+            itemName: line.name || line.itemName || '',
+            sku: line.sku || '',
             quantityAdjusted: line.adjustedQuantity !== undefined ? line.adjustedQuantity : 0,
-            unitCost: line.unitCost || 950,
-            valueAdjusted: line.adjustedValue !== undefined ? line.adjustedValue : 95000
+            unitCost: line.unitCost || 0,
+            valueAdjusted: line.adjustedValue !== undefined ? line.adjustedValue : 0
           });
         }
       }
@@ -659,13 +659,13 @@ export class InventoryReportsService {
     const rows = transfers.map((t: any) => ({
       id: t._id,
       transferId: t._id,
-      transferNumber: t.transferNumber || t.transferOrderNumber || 'TO-2026-001',
+      transferNumber: t.transferNumber || t.transferOrderNumber || '',
       date: t.date || t.transferDate || t.createdAt,
-      sourceWarehouse: t.sourceWarehouse || t.fromWarehouse || 'Spinny Central Fulfillment Hub (Gurgaon)',
-      destinationWarehouse: t.destinationWarehouse || t.toWarehouse || 'Spinny North Hub Transit Warehouse',
-      itemCount: t.items?.length || 1,
-      totalQuantity: (t.items || []).reduce((acc: number, it: any) => acc + (it.quantity || 0), 0) || 20,
-      carrier: t.carrier || 'BlueDart Express',
+      sourceWarehouse: t.sourceWarehouse || t.fromWarehouse || '',
+      destinationWarehouse: t.destinationWarehouse || t.toWarehouse || '',
+      itemCount: t.items?.length || 0,
+      totalQuantity: (t.items || []).reduce((acc: number, it: any) => acc + (it.quantity || 0), 0),
+      carrier: t.carrier || '',
       status: t.status || 'In Transit'
     }));
 
@@ -691,10 +691,10 @@ export class InventoryReportsService {
       putawayId: p._id,
       putawayNumber: p.putawayNumber || `PA-${p._id.toString().slice(-6)}`,
       date: p.date || p.putawayDate || p.createdAt,
-      warehouse: p.warehouse || 'Spinny Central Fulfillment Hub',
-      binLocation: p.destinationBin || p.binLocation || 'Aisle 4 - Shelf B',
-      item: p.item || 'Spinny Telematics OBD-II GPS Tracker',
-      quantity: p.quantity || p.putawayQuantity || 10,
+      warehouse: p.warehouse || '',
+      binLocation: p.destinationBin || p.binLocation || '',
+      item: p.item || '',
+      quantity: p.quantity || p.putawayQuantity || 0,
       assignedBy: p.assignedBy || 'Warehouse Team',
       status: p.status || 'Completed'
     }));
@@ -784,12 +784,12 @@ export class InventoryReportsService {
     const rows = packages.map((p: any) => ({
       id: p._id,
       packageId: p._id,
-      packageNumber: p.packageNumber || 'PKG-SPINNY-001',
+      packageNumber: p.packageNumber || `PKG-${p._id.toString().slice(-6)}`,
       date: p.packageDate || p.date || p.createdAt,
-      salesOrderNumber: p.salesOrderNumber || 'SO-00001',
-      carrier: p.carrier || 'BlueDart Express',
-      weight: p.packageWeight || p.weight || '1.8 kg',
-      trackingNumber: p.trackingNumber || 'BD-9988776655',
+      salesOrderNumber: p.salesOrderNumber || '',
+      carrier: p.carrier || '',
+      weight: p.packageWeight || p.weight || '0 kg',
+      trackingNumber: p.trackingNumber || '',
       status: p.status || 'Packed'
     }));
 
@@ -813,12 +813,12 @@ export class InventoryReportsService {
     const rows = shipments.map((s: any) => ({
       id: s._id,
       shipmentId: s._id,
-      shipmentNumber: s.shipmentNumber || 'SHP-SPINNY-001',
+      shipmentNumber: s.shipmentNumber || `SHP-${s._id.toString().slice(-6)}`,
       date: s.shipmentDate || s.date || s.createdAt,
-      carrier: s.carrier || 'BlueDart Express',
-      trackingNumber: s.trackingNumber || 'BD-9988776655',
-      destination: s.destination || s.shippingAddress?.city || 'New Delhi',
-      shippingCost: s.shippingCharges || s.shippingCost || 450,
+      carrier: s.carrier || '',
+      trackingNumber: s.trackingNumber || '',
+      destination: s.destination || s.shippingAddress?.city || '',
+      shippingCost: s.shippingCharges || s.shippingCost || 0,
       deliveryStatus: s.status || 'Delivered'
     }));
 
@@ -842,12 +842,12 @@ export class InventoryReportsService {
     const rows = challans.map((dc: any) => ({
       id: dc._id,
       challanId: dc._id,
-      challanNumber: dc.challanNumber || 'DC-SPINNY-001',
+      challanNumber: dc.challanNumber || `DC-${dc._id.toString().slice(-6)}`,
       date: dc.challanDate || dc.date || dc.createdAt,
-      customerName: dc.customerName || 'Apex Logistics India Pvt Ltd',
-      referenceNumber: dc.referenceNumber || 'SO-00001',
-      itemsCount: dc.items?.length || 1,
-      totalQuantity: (dc.items || []).reduce((acc: number, it: any) => acc + (it.quantity || 0), 0) || 10,
+      customerName: dc.customerName || '',
+      referenceNumber: dc.referenceNumber || '',
+      itemsCount: dc.items?.length || 0,
+      totalQuantity: (dc.items || []).reduce((acc: number, it: any) => acc + (it.quantity || 0), 0),
       status: dc.status || 'Open'
     }));
 
@@ -904,13 +904,13 @@ export class InventoryReportsService {
     const rows = receives.map((pr: any) => ({
       id: pr._id,
       receiveId: pr._id,
-      receiveNumber: pr.receiveNumber || 'GRN-SPINNY-001',
+      receiveNumber: pr.receiveNumber || `GRN-${pr._id.toString().slice(-6)}`,
       date: pr.date || pr.receivedDate || pr.createdAt,
-      poNumber: pr.poNumber || 'PO-SPINNY-001',
-      vendorName: pr.vendorName || 'Silicon Microelectronics India Ltd',
-      itemsCount: pr.items?.length || 1,
-      receivedQuantity: pr.items?.[0]?.quantity || 50,
-      warehouse: pr.warehouse || 'Central Fulfillment Dock',
+      poNumber: pr.poNumber || '',
+      vendorName: pr.vendorName || '',
+      itemsCount: pr.items?.length || 0,
+      receivedQuantity: (pr.items || []).reduce((acc: number, it: any) => acc + Number(it.quantity || it.receivedQty || 0), 0),
+      warehouse: pr.warehouse || '',
       status: pr.status || 'Received'
     }));
 
@@ -1043,11 +1043,11 @@ export class InventoryReportsService {
     const rows = pos.map((po: any) => ({
       id: po._id,
       poId: po._id,
-      poNumber: po.poNumber || po.purchaseOrderNumber || 'PO-SPINNY-001',
-      vendorName: po.vendorName || 'Silicon Microelectronics India Ltd',
+      poNumber: po.poNumber || po.purchaseOrderNumber || `PO-${po._id.toString().slice(-6)}`,
+      vendorName: po.vendorName || '',
       orderDate: po.orderDate || po.date || po.createdAt,
       deliveryDate: po.deliveryDate || po.expectedDeliveryDate,
-      totalAmount: po.totalAmount || po.total || 47500,
+      totalAmount: po.totalAmount || po.total || 0,
       billedAmount: po.billedAmount || 0,
       approvalStatus: po.approvalStatus || 'Approved',
       status: po.status || 'Issued'
@@ -1114,13 +1114,13 @@ export class InventoryReportsService {
       id: wo._id,
       workOrderId: wo._id,
       workOrderNumber: wo.workOrderNumber || `WO-${wo._id.toString().slice(-6)}`,
-      productName: wo.productName || 'Spinny Smart Telematics Fleet Unit (V2)',
-      plannedQuantity: wo.plannedQuantity || wo.quantity || 25,
-      completedQuantity: wo.completedQuantity || 25,
+      productName: wo.productName || '',
+      plannedQuantity: wo.plannedQuantity || wo.quantity || 0,
+      completedQuantity: wo.completedQuantity || 0,
       scrapQuantity: wo.scrapQuantity || 0,
-      completionRate: wo.plannedQuantity > 0 ? Math.round(((wo.completedQuantity || wo.quantity || 25) / (wo.plannedQuantity || 25)) * 100) : 100,
+      completionRate: (wo.plannedQuantity || wo.quantity) > 0 ? Math.round(((wo.completedQuantity || 0) / (wo.plannedQuantity || wo.quantity)) * 100) : 0,
       startDate: wo.startDate || wo.createdAt,
-      status: wo.status || 'Completed'
+      status: wo.status || 'Planned'
     }));
 
     const summary = {

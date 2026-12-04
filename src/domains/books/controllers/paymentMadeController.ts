@@ -4,7 +4,7 @@ import PaymentMade from '../models/PaymentMade';
 import Bill from '../../inventory/models/Bill';
 import { PostingEngine } from '../services/PostingEngine';
 import { ApprovalWorkflowService } from '../../../core/services/ApprovalWorkflowService';
-import { buildTenantFilter } from '../../../core/utils/tenantFilter';
+import { buildTenantFilter, scopedIdFilter } from '../../../core/utils/tenantFilter';
 
 export const createPaymentMade = async (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -83,11 +83,11 @@ export const createPaymentMade = async (req: Request, res: Response, next: NextF
         referenceNumber: doc.referenceNumber
       });
 
-      // 2. Reduce bill balances if linked
+      // 2. Reduce bill balances if linked (tenant scoped)
       if (doc.bills && Array.isArray(doc.bills)) {
         for (const b of doc.bills) {
           if (b.billId && b.amountApplied) {
-            const billDoc = await Bill.findById(b.billId);
+            const billDoc = await Bill.findOne(scopedIdFilter(String(b.billId), orgId));
             if (billDoc) {
               const currentBalance = billDoc.balanceDue ?? billDoc.total;
               const newBalance = Math.max(0, currentBalance - b.amountApplied);

@@ -4,9 +4,9 @@ import Shipment from '../models/Shipment';
 import Package from '../models/Package';
 import Item from '../models/Item';
 import StockLedger from '../models/StockLedger';
+import DeliveryChallan from '../models/DeliveryChallan';
 import SalesOrder from '../../billing/models/SalesOrder';
-import { requestContext } from '../../../context';
-import { buildTenantFilter } from '../../../core/utils/tenantFilter';
+import { buildTenantFilter, resolveStrictOrgId } from '../../../core/utils/tenantFilter';
 
 export const getShipments = async (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -30,17 +30,21 @@ export const getShipmentById = async (req: Request, res: Response, next: NextFun
 
 export const createShipment = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const orgId = (req as any).org?._id?.toString() || requestContext.getStore()?.orgId || req.body.orgId;
+    const orgId = resolveStrictOrgId(req);
+    if (!orgId) {
+      return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+    }
+    const tenantFilter = buildTenantFilter(orgId);
 
     let shipmentNumber = req.body.shipmentNumber;
     if (!shipmentNumber) {
-      const count = await Shipment.countDocuments({ $or: [{ orgId }, { companyId: orgId }] });
+      const count = await Shipment.countDocuments(tenantFilter);
       shipmentNumber = `SHP-${String(count + 1).padStart(5, '0')}`;
     }
 
     let packageNumber = req.body.packageNumber;
     if (!packageNumber) {
-      const count = await Shipment.countDocuments({ $or: [{ orgId }, { companyId: orgId }] });
+      const count = await Shipment.countDocuments(tenantFilter);
       packageNumber = `PKG-${String(count + 1).padStart(5, '0')}`;
     }
 
@@ -54,18 +58,18 @@ export const createShipment = async (req: Request, res: Response, next: NextFunc
 
     const doc = await Shipment.create(payload);
 
-    // 1. Update linked Package status to 'Shipped'
+    // 1. Update linked Package status to 'Shipped' (scoped to tenant)
     if (req.body.packageId || req.body.packageNumber) {
       try {
-        const pkgFilter: any = { $or: [] };
+        const pkgOr: any[] = [];
         if (req.body.packageId && mongoose.isValidObjectId(req.body.packageId)) {
-          pkgFilter.$or.push({ _id: req.body.packageId });
+          pkgOr.push({ _id: req.body.packageId });
         }
         if (req.body.packageNumber) {
-          pkgFilter.$or.push({ packageNumber: req.body.packageNumber });
+          pkgOr.push({ packageNumber: req.body.packageNumber });
         }
-        if (pkgFilter.$or.length > 0) {
-          await Package.updateOne(pkgFilter, {
+        if (pkgOr.length > 0) {
+          await Package.updateOne({ $and: [tenantFilter, { $or: pkgOr }] }, {
             $set: {
               status: 'Shipped',
               trackingNumber: req.body.trackingNumber || '',
@@ -78,18 +82,18 @@ export const createShipment = async (req: Request, res: Response, next: NextFunc
       }
     }
 
-    // 2. Update linked Sales Order fulfillment status to 'Fulfilled'
+    // 2. Update linked Sales Order fulfillment status to 'Fulfilled' (scoped to tenant)
     if (req.body.salesOrderId || req.body.salesOrderNumber) {
       try {
-        const soFilter: any = { $or: [] };
+        const soOr: any[] = [];
         if (req.body.salesOrderId && mongoose.isValidObjectId(req.body.salesOrderId)) {
-          soFilter.$or.push({ _id: req.body.salesOrderId });
+          soOr.push({ _id: req.body.salesOrderId });
         }
         if (req.body.salesOrderNumber) {
-          soFilter.$or.push({ salesOrderNumber: req.body.salesOrderNumber });
+          soOr.push({ salesOrderNumber: req.body.salesOrderNumber });
         }
-        if (soFilter.$or.length > 0) {
-          await SalesOrder.updateOne(soFilter, {
+        if (soOr.length > 0) {
+          await SalesOrder.updateOne({ $and: [tenantFilter, { $or: soOr }] }, {
             $set: { fulfillmentStatus: 'Fulfilled' }
           });
         }
@@ -99,24 +103,33 @@ export const createShipment = async (req: Request, res: Response, next: NextFunc
     }
 
     // 3. Physical Inventory Deduction & Double-Entry Stock Ledger Posting (COGS)
-    const itemsToDeduct = (req.body.items && Array.isArray(req.body.items) && req.body.items.length > 0)
+    // Skip deduction if a DeliveryChallan already deducted stock for this Sales Order
+    let alreadyDispatchedByChallan = false;
+    if (req.body.salesOrderId && mongoose.isValidObjectId(req.body.salesOrderId)) {
+      const existingDc = await DeliveryChallan.findOne({
+        $and: [tenantFilter, { salesOrderId: req.body.salesOrderId, status: 'Delivered' }]
+      }).lean();
+      alreadyDispatchedByChallan = Boolean(existingDc);
+    }
+
+    const itemsToDeduct = !alreadyDispatchedByChallan && Array.isArray(req.body.items) && req.body.items.length > 0
       ? req.body.items
       : [];
 
     for (const line of itemsToDeduct) {
       try {
         const lineQty = Number(line.quantity || 1);
-        const itemFilter: any = { $or: [] };
+        const itemOr: any[] = [];
         const rawItemId = line.item?._id || line.itemId || line.item;
 
         if (rawItemId && mongoose.isValidObjectId(rawItemId)) {
-          itemFilter.$or.push({ _id: rawItemId });
+          itemOr.push({ _id: rawItemId });
         }
-        if (line.sku) itemFilter.$or.push({ sku: line.sku });
-        if (line.name) itemFilter.$or.push({ name: line.name });
+        if (line.sku) itemOr.push({ sku: line.sku });
+        if (line.name) itemOr.push({ name: line.name });
 
-        if (itemFilter.$or.length > 0) {
-          const matchedItem = await Item.findOne(itemFilter);
+        if (itemOr.length > 0) {
+          const matchedItem = await Item.findOne({ $and: [tenantFilter, { $or: itemOr }] });
           if (matchedItem) {
             // Deduct physical on-hand and committed stock
             await Item.updateOne(
