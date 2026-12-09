@@ -2,11 +2,12 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.getWeightedAverageCostSummary = exports.getInventoryTurnoverByAmount = exports.getABCClassification = exports.getInventoryTurnoverByQuantity = exports.getInventoryAdjustmentDetails = exports.getInventoryAdjustmentSummary = exports.getStockSummary = exports.getInventoryAgingSummary = exports.getCommittedStockDetails = exports.getFifoCostLotTracking = exports.getInventoryValuationSummary = exports.getInventorySummary = void 0;
 const advancedReportsService_1 = require("../../books/services/advancedReportsService");
+const tenantFilter_1 = require("../../../core/utils/tenantFilter");
 function resolveOrgId(req) {
-    return req.org?._id?.toString() ||
-        req.headers['x-org-id'] ||
-        req.headers['x-company-id'] ||
-        '6aa797278d301b4735f1d322';
+    const orgId = (0, tenantFilter_1.resolveStrictOrgId)(req);
+    if (!orgId)
+        throw Object.assign(new Error('Unauthorized: Organization context is required'), { statusCode: 401 });
+    return orgId;
 }
 const getInventorySummary = async (req, res, next) => {
     try {

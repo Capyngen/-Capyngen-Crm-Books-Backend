@@ -4,7 +4,6 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.getBillingDrilldown = exports.getProfitAndLoss = exports.getCashFlow = exports.getRecurringExpenseCommitments = exports.getExpensesByCategory = exports.getGatewaySettlements = exports.getResourceUtilization = exports.getTimeEntriesLog = exports.getTimesheetProfitability = exports.getProjectSummary = exports.getCreditRefundLedger = exports.getTopCustomers = exports.getChurnAnalysis = exports.getLTVAndARPU = exports.getPricingWidgetAnalytics = exports.getCouponAudit = exports.getAddonConsumption = exports.getPlanPerformance = exports.getReceivablesSummary = exports.getDunningRetries = exports.getPaymentsReceivedLedger = exports.getARAgingDetails = exports.getRecurringInvoicesSchedule = exports.getNetRevenueRetention = exports.getTrialConversion = exports.getARRForecast = exports.getSubscriptionLifecycle = exports.getMRRWaterfall = void 0;
-const context_1 = require("../../../context");
 const BillingReportsService_1 = require("../services/BillingReportsService");
 const Invoice_1 = __importDefault(require("../models/Invoice"));
 const RecurringInvoice_1 = __importDefault(require("../models/RecurringInvoice"));
@@ -15,13 +14,12 @@ const Expense_1 = __importDefault(require("../../books/models/Expense"));
 const TimeEntry_1 = __importDefault(require("../../books/models/TimeEntry"));
 const Project_1 = require("../../books/models/Project");
 const mongoose_1 = __importDefault(require("mongoose"));
+const tenantFilter_1 = require("../../../core/utils/tenantFilter");
 const getOrgId = (req) => {
-    return req.org?._id?.toString() ||
-        context_1.requestContext.getStore()?.orgId ||
-        req.user?.currentOrgId?.toString() ||
-        req.headers?.['x-org-id'] ||
-        req.query?.orgId ||
-        'SYSTEM';
+    const orgId = (0, tenantFilter_1.resolveStrictOrgId)(req);
+    if (!orgId)
+        throw Object.assign(new Error('Unauthorized: Organization context is required'), { statusCode: 401 });
+    return orgId;
 };
 // CATEGORY 1: SUBSCRIPTION & MRR ANALYTICS
 const getMRRWaterfall = async (req, res, next) => {

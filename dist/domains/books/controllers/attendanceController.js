@@ -6,9 +6,13 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.getMonthlyAttendanceSummary = exports.getAttendanceRecords = exports.bulkSyncBiometricLogs = exports.recordPunch = void 0;
 const Attendance_1 = __importDefault(require("../models/Attendance"));
 const Employee_1 = __importDefault(require("../models/Employee"));
+const tenantFilter_1 = require("../../../core/utils/tenantFilter");
 const recordPunch = async (req, res) => {
     try {
-        const orgId = req.org?._id || req.body.orgId || req.body.companyId || 'SYSTEM';
+        const orgId = (0, tenantFilter_1.resolveStrictOrgId)(req);
+        if (!orgId) {
+            return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+        }
         const { employeeId, punchType, timestamp, notes, biometricDeviceId } = req.body;
         if (!employeeId) {
             return res.status(400).json({ success: false, message: 'employeeId is required' });
@@ -17,11 +21,11 @@ const recordPunch = async (req, res) => {
         // Normalize date to midnight UTC
         const dateOnly = new Date(Date.UTC(punchDate.getUTCFullYear(), punchDate.getUTCMonth(), punchDate.getUTCDate()));
         let attendance = await Attendance_1.default.findOne({
-            $or: [{ orgId }, { companyId: orgId }],
+            ...(0, tenantFilter_1.buildTenantFilter)(orgId),
             employeeId,
             date: dateOnly
         });
-        const emp = await Employee_1.default.findById(employeeId);
+        const emp = await Employee_1.default.findOne((0, tenantFilter_1.scopedIdFilter)(String(employeeId), orgId));
         if (!attendance) {
             attendance = new Attendance_1.default({
                 orgId,
@@ -73,7 +77,10 @@ const recordPunch = async (req, res) => {
 exports.recordPunch = recordPunch;
 const bulkSyncBiometricLogs = async (req, res) => {
     try {
-        const orgId = req.org?._id || req.body.orgId || req.body.companyId || 'SYSTEM';
+        const orgId = (0, tenantFilter_1.resolveStrictOrgId)(req);
+        if (!orgId) {
+            return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+        }
         const logs = req.body.logs || []; // [{ employeeCode, timestamp, punchType, deviceId }]
         if (!Array.isArray(logs) || logs.length === 0) {
             return res.status(400).json({ success: false, message: 'Logs array is required' });
@@ -81,7 +88,7 @@ const bulkSyncBiometricLogs = async (req, res) => {
         let processedCount = 0;
         for (const log of logs) {
             const emp = await Employee_1.default.findOne({
-                $or: [{ orgId }, { companyId: orgId }],
+                ...(0, tenantFilter_1.buildTenantFilter)(orgId),
                 employeeCode: log.employeeCode
             });
             if (!emp)
@@ -132,11 +139,11 @@ const bulkSyncBiometricLogs = async (req, res) => {
 exports.bulkSyncBiometricLogs = bulkSyncBiometricLogs;
 const getAttendanceRecords = async (req, res) => {
     try {
-        const orgId = req.org?._id || req.query.orgId || req.query.companyId;
-        const query = {};
-        if (orgId) {
-            query.$or = [{ orgId }, { companyId: orgId }];
+        const orgId = (0, tenantFilter_1.resolveStrictOrgId)(req);
+        if (!orgId) {
+            return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
         }
+        const query = { ...(0, tenantFilter_1.buildTenantFilter)(orgId) };
         if (req.query.employeeId) {
             query.employeeId = req.query.employeeId;
         }
@@ -159,17 +166,18 @@ const getAttendanceRecords = async (req, res) => {
 exports.getAttendanceRecords = getAttendanceRecords;
 const getMonthlyAttendanceSummary = async (req, res) => {
     try {
-        const orgId = req.org?._id || req.query.orgId || req.query.companyId;
+        const orgId = (0, tenantFilter_1.resolveStrictOrgId)(req);
+        if (!orgId) {
+            return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+        }
         const month = Number(req.query.month || new Date().getMonth() + 1);
         const year = Number(req.query.year || new Date().getFullYear());
         const startDate = new Date(Date.UTC(year, month - 1, 1));
         const endDate = new Date(Date.UTC(year, month, 0, 23, 59, 59));
         const query = {
+            ...(0, tenantFilter_1.buildTenantFilter)(orgId),
             date: { $gte: startDate, $lte: endDate }
         };
-        if (orgId) {
-            query.$or = [{ orgId }, { companyId: orgId }];
-        }
         const records = await Attendance_1.default.find(query);
         const summaryMap = new Map();
         for (const r of records) {

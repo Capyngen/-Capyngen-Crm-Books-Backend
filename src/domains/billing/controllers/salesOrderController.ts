@@ -9,6 +9,7 @@ import { ApprovalWorkflowService } from '../../../core/services/ApprovalWorkflow
 import { PostingEngine } from '../../books/services/PostingEngine';
 import Item from '../../inventory/models/Item';
 import { buildTenantFilter, scopedIdFilter } from '../../../core/utils/tenantFilter';
+import { WebhookDispatcherService } from '../services/WebhookDispatcherService';
 
 export const createSalesOrder = async (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -309,11 +310,25 @@ export const convertToInvoice = async (req: Request, res: Response, next: NextFu
       status: 'Open',
       approvalStatus: 'Approved',
       postingStatus: 'Posted',
+      crmClientId: (so as any).crmClientId,
+      crmDealId: (so as any).crmDealId,
+      source: (so as any).crmDealId ? 'crm' : ((so as any).source || 'direct'),
       createdBy: userId
     });
 
     so.status = 'Invoiced';
     await so.save();
+
+    WebhookDispatcherService.dispatchBillingEvent(orgId, 'invoice.created', {
+      crmClientId: (invoice as any).crmClientId || (so as any).crmClientId,
+      crmDealId: (invoice as any).crmDealId || (so as any).crmDealId,
+      customerId: invoice.customer?.toString(),
+      invoiceNumber: invoice.invoiceNumber,
+      number: invoice.invoiceNumber,
+      total: invoice.total,
+      currency: (invoice as any).currency || 'INR',
+      status: invoice.status
+    }, { domain: 'billing', entityId: invoice._id.toString() }).catch(() => {});
 
     // GL Posting
     await PostingEngine.handleEvent('INVOICE_APPROVED', {

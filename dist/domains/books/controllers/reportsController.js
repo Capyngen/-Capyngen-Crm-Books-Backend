@@ -123,20 +123,19 @@ const resolveTargetCompany = async (req) => {
     return null;
 };
 exports.resolveTargetCompany = resolveTargetCompany;
+const HrmsSyncService_1 = require("../services/HrmsSyncService");
+const EmployeeExpenseClaim_1 = __importDefault(require("../models/EmployeeExpenseClaim"));
+const Item_1 = __importDefault(require("../../inventory/models/Item"));
+const PayrollBatch_1 = __importDefault(require("../models/PayrollBatch"));
+const tenantFilter_1 = require("../../../core/utils/tenantFilter");
 const extractOrgId = async (req) => {
+    const verifiedOrg = (0, tenantFilter_1.resolveStrictOrgId)(req);
+    if (verifiedOrg)
+        return verifiedOrg;
     const comp = await (0, exports.resolveTargetCompany)(req);
     if (comp?._id)
         return String(comp._id);
-    const headerOrgId = (req.headers['x-org-id'] || req.headers['x-company-id'] || req.headers['x-organization-id']);
-    if (headerOrgId)
-        return headerOrgId;
-    const ctxOrgId = req.org?._id || context_1.requestContext.getStore()?.orgId;
-    if (ctxOrgId)
-        return String(ctxOrgId);
-    const qId = (req.query.companyId || req.query.orgId || req.query.organizationId);
-    if (qId)
-        return qId;
-    return 'SYSTEM';
+    return '';
 };
 exports.extractOrgId = extractOrgId;
 // ERP-grade role & privilege check for confidential payroll access
@@ -302,46 +301,76 @@ const getProfitAndLoss = async (req, res, next) => {
     try {
         const db = mongoose_1.default.connection.db;
         const comp = await (0, exports.resolveTargetCompany)(req);
-        const targetCompanyId = comp ? comp._id : null;
-        const orgId = String(targetCompanyId || req.org?._id || req.headers['x-org-id'] || context_1.requestContext.getStore()?.orgId || 'SYSTEM');
-        const orgFilter = { $or: [{ orgId }, { companyId: orgId }] };
+        const verifiedOrgId = (0, tenantFilter_1.resolveStrictOrgId)(req) || (comp?._id ? String(comp._id) : '');
+        if (!verifiedOrgId) {
+            return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+        }
+        const targetCompanyId = mongoose_1.default.Types.ObjectId.isValid(verifiedOrgId) ? new mongoose_1.default.Types.ObjectId(verifiedOrgId) : comp?._id || null;
+        const orgId = verifiedOrgId;
+        const orgFilter = (0, tenantFilter_1.buildTenantFilter)(orgId);
         // 1. Live Sales Revenue from posted Invoices
         const invoices = await Invoice_1.default.find({ ...orgFilter, status: { $nin: ['Draft', 'Void'] } }).lean();
         const liveSalesTotal = invoices.reduce((s, inv) => s + (inv.total || inv.amount || 0), 0);
-        // 2. Live COGS from posted Vendor Bills
-        const bills = await Bill_1.default.find({ ...orgFilter, status: { $nin: ['Draft', 'Void'] } }).lean();
-        const liveBillsTotal = bills.reduce((s, b) => s + (b.total || b.amount || 0), 0);
-        // 3. Live Operating Expenses from Expenses
-        const expenses = await Expense_1.default.find({ ...orgFilter, status: { $ne: 'Void' } }).lean();
-        const liveExpensesTotal = expenses.reduce((s, e) => s + (e.amount || 0), 0);
+        // 2. Live Purchases & Closing Inventory Valuation -> Periodic COGS
+        const [bills, goodsItems] = await Promise.all([
+            Bill_1.default.find({ ...orgFilter, status: { $nin: ['Draft', 'Void'] } }).lean(),
+            Item_1.default.find({ ...orgFilter, type: 'goods' }).lean()
+        ]);
+        const liveBillsTotal = bills.reduce((s, b) => s + (b.totalAmount || b.total || b.amount || 0), 0);
+        const endingInventoryValue = goodsItems.reduce((sum, i) => {
+            const qty = Number(i.stockOnHand ?? i.stock ?? i.currentStock ?? 0);
+            const rate = Number(i.costPrice ?? i.purchaseRate ?? i.purchasePrice ?? i.rate ?? 0);
+            return sum + (Math.max(0, qty) * Math.max(0, rate));
+        }, 0);
+        const cogsTotal = Math.max(0, Math.round((liveBillsTotal - endingInventoryValue) * 100) / 100);
+        // 3. Live Operating Expenses (Books Expenses + Books Employee Claims + HRMS Approved Expense Claims)
+        const [expenses, booksClaims, hrmsClaims] = await Promise.all([
+            Expense_1.default.find({ ...orgFilter, status: { $ne: 'Void' } }).lean(),
+            EmployeeExpenseClaim_1.default.find({ ...orgFilter, status: { $in: ['Finance_Approved', 'Paid'] } }).lean(),
+            HrmsSyncService_1.HrmsSyncService.getHrmsExpenseClaims(orgId, { approvedOnly: true })
+        ]);
         const expCategoryMap = {};
-        expenses.forEach((e) => {
-            const cat = e.category || 'General & Administrative';
-            expCategoryMap[cat] = (expCategoryMap[cat] || 0) + (e.amount || 0);
-        });
-        // 4. Live Payroll from HRMS Payroll Records
+        let liveExpensesTotal = 0;
+        for (const e of expenses) {
+            const amt = Number(e.totalAmount || e.amount || 0);
+            liveExpensesTotal += amt;
+            const cat = e.expenseAccount || e.category || 'General & Administrative';
+            expCategoryMap[cat] = (expCategoryMap[cat] || 0) + amt;
+        }
+        for (const c of [...booksClaims, ...hrmsClaims]) {
+            const amt = Number(c.netClaimAmount ?? c.totalAmount ?? c.amount ?? 0);
+            liveExpensesTotal += amt;
+            const cat = c.category ? `Employee Expense (${c.category})` : 'Employee Expense Claims';
+            expCategoryMap[cat] = (expCategoryMap[cat] || 0) + amt;
+        }
+        // 4. Live Payroll from HRMS Payroll Records (all completed months unless month specified) + Native PayrollBatch
         let payrollTotal = 0;
-        if (db && targetCompanyId) {
-            try {
-                const requestedMonth = req.query.month || 'OCT';
-                const payrollQuery = {
-                    companyId: targetCompanyId,
-                    month: requestedMonth.toUpperCase()
-                };
-                const payrollRecords = await db.collection('payrollrecords').find(payrollQuery).toArray();
-                payrollTotal = payrollRecords.reduce((sum, r) => sum + (r.grossSalary || 0), 0);
+        try {
+            const requestedMonth = req.query.month ? String(req.query.month) : undefined;
+            const requestedYear = req.query.year ? Number(req.query.year) : undefined;
+            const [hrmsPayroll, nativeBatches] = await Promise.all([
+                HrmsSyncService_1.HrmsSyncService.getHrmsPayrollRecords(orgId, { month: requestedMonth, year: requestedYear, onlyCompleted: true }),
+                PayrollBatch_1.default.find({ ...orgFilter, status: { $in: ['Approved', 'Disbursed'] } }).lean()
+            ]);
+            if (hrmsPayroll.length > 0) {
+                payrollTotal = hrmsPayroll.reduce((sum, r) => {
+                    const employerCost = Number(r.employerPfContribution || 0) + Number(r.employerEsiContribution || 0) + Number(r.lwfEmployer || 0) + Number(r.employerPfAdminCharges || 0) + Number(r.gratuityProvision || 0);
+                    return sum + Number(r.grossSalary || 0) + employerCost;
+                }, 0);
             }
-            catch (err) {
-                console.warn('Could not aggregate payroll records:', err);
+            else if (nativeBatches.length > 0) {
+                payrollTotal = nativeBatches.reduce((sum, b) => sum + Number(b.totalCostToCompany || b.totalGrossPay || 0), 0);
             }
         }
+        catch (err) {
+            console.warn('Could not aggregate payroll records:', err);
+        }
         const operatingIncomeTotal = liveSalesTotal;
-        const cogsTotal = liveBillsTotal;
-        const grossProfit = operatingIncomeTotal - cogsTotal;
+        const grossProfit = Math.round((operatingIncomeTotal - cogsTotal) * 100) / 100;
         const otherExpensesTotal = liveExpensesTotal;
-        const operatingExpensesTotal = payrollTotal + otherExpensesTotal;
-        const netProfit = grossProfit - operatingExpensesTotal;
-        const hrmsCurrency = comp?.currency ? comp.currency.toUpperCase() : 'USD';
+        const operatingExpensesTotal = Math.round((payrollTotal + otherExpensesTotal) * 100) / 100;
+        const netProfit = Math.round((grossProfit - operatingExpensesTotal) * 100) / 100;
+        const hrmsCurrency = comp?.currency ? comp.currency.toUpperCase() : 'INR';
         const hrmsSymbol = hrmsCurrency === 'USD' ? '$' : hrmsCurrency === 'INR' ? '₹' : hrmsCurrency === 'EUR' ? '€' : '£';
         const targetCurrency = hrmsCurrency === 'USD' ? 'INR' : 'USD';
         const targetSymbol = hrmsCurrency === 'USD' ? '₹' : '$';
@@ -362,7 +391,7 @@ const getProfitAndLoss = async (req, res, next) => {
                 accountCode: 'COGS-5001',
                 accountName: 'Direct Cost of Goods Sold (Purchases)',
                 category: 'Cost of Goods Sold',
-                amount: liveBillsTotal
+                amount: cogsTotal
             },
             {
                 accountId: 'salaries-and-employee-expenses',
@@ -384,7 +413,7 @@ const getProfitAndLoss = async (req, res, next) => {
         const data = {
             canAccessPayroll: authCheck.allowed,
             currentUserRole: authCheck.role,
-            companyId: targetCompanyId ? targetCompanyId.toString() : null,
+            companyId: targetCompanyId ? targetCompanyId.toString() : orgId,
             companyName: comp?.companyName || comp?.name || 'Company',
             currency: hrmsCurrency,
             currencySymbol: hrmsSymbol,
@@ -401,7 +430,7 @@ const getProfitAndLoss = async (req, res, next) => {
             costOfGoodsSold: {
                 total: cogsTotal,
                 breakdown: {
-                    'Direct Cost of Goods Sold': liveBillsTotal
+                    'Direct Cost of Goods Sold': cogsTotal
                 }
             },
             grossProfit,
@@ -443,39 +472,39 @@ const getPayrollDrilldownReport = async (req, res, next) => {
         }
         // STRICT MULTI-TENANT ISOLATION: Resolve company dynamically
         const comp = await (0, exports.resolveTargetCompany)(req);
-        const targetCompanyId = comp ? comp._id : null;
-        const requestedMonth = req.query.month || 'OCT';
-        const requestedYear = req.query.year ? Number(req.query.year) : 2026;
-        // 1. Available periods in the database scoped strictly to this target company
-        const periodFilter = {};
-        if (targetCompanyId) {
-            periodFilter.companyId = targetCompanyId;
+        const verifiedOrgId = (0, tenantFilter_1.resolveStrictOrgId)(req) || (comp?._id ? String(comp._id) : '');
+        if (!verifiedOrgId) {
+            return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
         }
-        const distinctMonths = targetCompanyId ? await db.collection('payrollrecords').distinct('month', periodFilter) : [];
+        const targetCompanyId = mongoose_1.default.Types.ObjectId.isValid(verifiedOrgId) ? new mongoose_1.default.Types.ObjectId(verifiedOrgId) : comp?._id || null;
+        // 1. Available periods in the database scoped strictly to this target company
+        const periodFilter = (0, tenantFilter_1.buildTenantFilter)(verifiedOrgId);
+        const distinctMonths = await db.collection('payrollrecords').distinct('month', periodFilter);
         const MONTH_ORDER = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
-        const availablePeriods = (distinctMonths.length > 0 ? distinctMonths : ['OCT'])
+        const normalizedPeriods = distinctMonths
+            .map((m) => typeof m === 'number' ? MONTH_ORDER[m - 1] : String(m).toUpperCase())
+            .filter((m) => MONTH_ORDER.includes(m));
+        const currentMonthLabel = MONTH_ORDER[new Date().getMonth()];
+        const requestedMonth = req.query.month
+            ? String(req.query.month).toUpperCase()
+            : (normalizedPeriods[normalizedPeriods.length - 1] || currentMonthLabel);
+        const requestedYear = req.query.year ? Number(req.query.year) : new Date().getFullYear();
+        const availablePeriods = (normalizedPeriods.length > 0 ? [...new Set(normalizedPeriods)] : [currentMonthLabel])
             .sort((a, b) => MONTH_ORDER.indexOf(b) - MONTH_ORDER.indexOf(a))
             .map(m => ({
             month: m,
-            year: 2026,
-            label: `${m} 2026`
+            year: requestedYear,
+            label: `${m} ${requestedYear}`
         }));
-        // 2. Query payroll records strictly scoped to targetCompanyId
-        const query = {};
-        if (targetCompanyId) {
-            query.companyId = targetCompanyId;
-        }
-        else {
-            query.companyId = new mongoose_1.default.Types.ObjectId('000000000000000000000000');
-        }
+        // 2. Query payroll records strictly scoped to target company
+        const andConditions = [periodFilter];
         if (requestedMonth && requestedMonth !== 'ALL') {
-            query.month = requestedMonth.toUpperCase();
+            andConditions.push({ month: requestedMonth });
         }
         if (requestedYear) {
-            query.year = requestedYear;
+            andConditions.push({ year: requestedYear });
         }
-        // STRICT TENANT ISOLATION: No fallback to other companies!
-        const records = await db.collection('payrollrecords').find(query).toArray();
+        const records = await db.collection('payrollrecords').find({ $and: andConditions }).toArray();
         // 3. Fetch Employees & Designations strictly for these records
         const empIds = records.map(r => r.employee).filter(Boolean);
         const employees = empIds.length > 0 ? await db.collection('employees').find({ _id: { $in: empIds } }).toArray() : [];
@@ -582,9 +611,13 @@ const getPayrollDrilldownReport = async (req, res, next) => {
             };
         });
         // 6. Balanced Journal Voucher
+        const mIdx = MONTH_ORDER.indexOf(requestedMonth);
+        const monthNum = mIdx >= 0 ? mIdx + 1 : (new Date().getMonth() + 1);
+        const lastDay = new Date(requestedYear, monthNum, 0).getDate();
+        const voucherDate = `${requestedYear}-${String(monthNum).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
         const journalVoucher = {
             voucherNumber: `JV-PAYROLL-${requestedMonth}-${requestedYear}`,
-            date: `${requestedYear}-${requestedMonth === 'OCT' ? '10-31' : requestedMonth === 'SEP' ? '09-30' : '07-31'}`,
+            date: voucherDate,
             narration: `Being aggregated salary and statutory expenses for ${requestedMonth} ${requestedYear} processed via HRMS for ${comp?.companyName || 'Company'}`,
             status: 'Posted',
             totalDebit: totalCostToCompany,
@@ -745,7 +778,9 @@ const getMovementOfEquity = async (req, res, next) => {
 exports.getMovementOfEquity = getMovementOfEquity;
 const getSalesBySalesPerson = async (req, res, next) => {
     try {
-        const orgId = context_1.requestContext.getStore()?.orgId || 'SYSTEM';
+        const orgId = await (0, exports.extractOrgId)(req);
+        if (!orgId)
+            return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
         const startDate = req.query.startDate ? new Date(req.query.startDate) : undefined;
         const endDate = req.query.endDate ? new Date(req.query.endDate) : undefined;
         const data = await advancedReportsService_1.AdvancedReportsService.getSalesBySalesPerson(orgId, startDate, endDate);
@@ -758,7 +793,9 @@ const getSalesBySalesPerson = async (req, res, next) => {
 exports.getSalesBySalesPerson = getSalesBySalesPerson;
 const getSalesSummaryByDate = async (req, res, next) => {
     try {
-        const orgId = context_1.requestContext.getStore()?.orgId || 'SYSTEM';
+        const orgId = await (0, exports.extractOrgId)(req);
+        if (!orgId)
+            return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
         const startDate = req.query.startDate ? new Date(req.query.startDate) : undefined;
         const endDate = req.query.endDate ? new Date(req.query.endDate) : undefined;
         const data = await advancedReportsService_1.AdvancedReportsService.getSalesSummaryByDate(orgId, startDate, endDate);
@@ -771,7 +808,9 @@ const getSalesSummaryByDate = async (req, res, next) => {
 exports.getSalesSummaryByDate = getSalesSummaryByDate;
 const getProfitByItem = async (req, res, next) => {
     try {
-        const orgId = context_1.requestContext.getStore()?.orgId || 'SYSTEM';
+        const orgId = await (0, exports.extractOrgId)(req);
+        if (!orgId)
+            return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
         const startDate = req.query.startDate ? new Date(req.query.startDate) : undefined;
         const endDate = req.query.endDate ? new Date(req.query.endDate) : undefined;
         const data = await advancedReportsService_1.AdvancedReportsService.getProfitByItem(orgId, startDate, endDate);

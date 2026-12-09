@@ -35,7 +35,7 @@ var __importStar = (this && this.__importStar) || (function () {
 Object.defineProperty(exports, "__esModule", { value: true });
 const mongoose_1 = __importStar(require("mongoose"));
 const PayslipSchema = new mongoose_1.Schema({
-    payslipNumber: { type: String, required: true, unique: true },
+    payslipNumber: { type: String, required: true },
     batchId: { type: mongoose_1.Schema.Types.ObjectId, ref: 'PayrollBatch', required: true, index: true },
     orgId: { type: String, required: true, index: true },
     companyId: { type: String, index: true },
@@ -83,5 +83,6 @@ const PayslipSchema = new mongoose_1.Schema({
     paymentMode: { type: String, default: 'Direct Bank Transfer' },
     transactionReference: { type: String }
 }, { timestamps: true });
+PayslipSchema.index({ orgId: 1, payslipNumber: 1 }, { unique: true });
 PayslipSchema.index({ orgId: 1, employeeId: 1, month: 1, year: 1 }, { unique: true });
 exports.default = mongoose_1.default.models.Payslip || mongoose_1.default.model('Payslip', PayslipSchema);

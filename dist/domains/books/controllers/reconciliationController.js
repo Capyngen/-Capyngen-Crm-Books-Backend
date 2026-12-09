@@ -10,8 +10,12 @@ const Journal_1 = require("../models/Journal");
 const BankAccount_1 = __importDefault(require("../models/BankAccount"));
 const ChartOfAccount_1 = require("../models/ChartOfAccount");
 const ledgerService_1 = require("../services/ledgerService");
+const tenantFilter_1 = require("../../../core/utils/tenantFilter");
 const getOrgId = (req) => {
-    return String(req.org?._id || req.headers?.['x-org-id'] || 'default-org');
+    const orgId = (0, tenantFilter_1.resolveStrictOrgId)(req);
+    if (!orgId)
+        throw Object.assign(new Error('Unauthorized: Organization context is required'), { statusCode: 401 });
+    return orgId;
 };
 // AI/Rule parsing of bank feeds for auto-categorization
 const getAIAccountSuggestion = (desc) => {

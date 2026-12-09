@@ -8,8 +8,12 @@ const BudgetScenario_1 = require("../models/BudgetScenario");
 const BudgetLine_1 = __importDefault(require("../models/BudgetLine"));
 const LedgerEntry_1 = __importDefault(require("../models/LedgerEntry"));
 const mongoose_1 = __importDefault(require("mongoose"));
+const tenantFilter_1 = require("../../../core/utils/tenantFilter");
 const getOrgId = (req) => {
-    return String(req.org?._id || req.headers?.['x-org-id'] || 'default-org');
+    const orgId = (0, tenantFilter_1.resolveStrictOrgId)(req);
+    if (!orgId)
+        throw Object.assign(new Error('Unauthorized: Organization context is required'), { statusCode: 401 });
+    return orgId;
 };
 const getScenarios = async (req, res) => {
     try {

@@ -9,9 +9,12 @@ const BankStatementLine_1 = require("../models/BankStatementLine");
 const ChartOfAccount_1 = require("../models/ChartOfAccount");
 const ledgerService_1 = require("../services/ledgerService");
 const mongoose_1 = __importDefault(require("mongoose"));
+const tenantFilter_1 = require("../../../core/utils/tenantFilter");
 const getOrgId = (req) => {
-    const org = req.org?._id || req.headers?.['x-org-id'] || 'default-org';
-    return String(org);
+    const orgId = (0, tenantFilter_1.resolveStrictOrgId)(req);
+    if (!orgId)
+        throw Object.assign(new Error('Unauthorized: Organization context is required'), { statusCode: 401 });
+    return orgId;
 };
 const getBankAccounts = async (req, res) => {
     try {

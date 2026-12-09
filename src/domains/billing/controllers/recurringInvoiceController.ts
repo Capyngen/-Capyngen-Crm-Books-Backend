@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import RecurringInvoice from '../models/RecurringInvoice';
 import { buildTenantFilter, resolveStrictOrgId } from '../../../core/utils/tenantFilter';
+import { WebhookDispatcherService } from '../services/WebhookDispatcherService';
 
 const getTenantFilter = (req: Request) => {
   const orgId = resolveStrictOrgId(req);
@@ -76,7 +77,9 @@ export const getRecurringInvoiceById = async (req: Request, res: Response, next:
 
 export const updateRecurringInvoice = async (req: Request, res: Response, next: NextFunction) => {
   try {
+    const orgId = resolveStrictOrgId(req);
     const filter = { _id: req.params.id, ...getTenantFilter(req) };
+    const prevDoc = await RecurringInvoice.findOne(filter).lean();
     const recurringInvoice = await RecurringInvoice.findOneAndUpdate(filter, req.body, {
       new: true,
       runValidators: true
@@ -84,6 +87,17 @@ export const updateRecurringInvoice = async (req: Request, res: Response, next: 
 
     if (!recurringInvoice) {
       return res.status(404).json({ success: false, message: 'Recurring Invoice not found' });
+    }
+
+    if (orgId && prevDoc?.status !== 'Stopped' && recurringInvoice.status === 'Stopped') {
+      WebhookDispatcherService.dispatchBillingEvent(orgId, 'subscription.cancelled', {
+        crmClientId: (recurringInvoice as any).crmClientId,
+        crmDealId: (recurringInvoice as any).crmDealId,
+        customerId: (recurringInvoice.customer as any)?._id?.toString() || recurringInvoice.customer?.toString(),
+        number: recurringInvoice.profileName,
+        total: recurringInvoice.total,
+        status: 'Cancelled'
+      }, { domain: 'billing', entityId: recurringInvoice._id.toString() }).catch(() => {});
     }
 
     res.status(200).json({ success: true, data: recurringInvoice });

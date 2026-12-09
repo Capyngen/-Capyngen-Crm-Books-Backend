@@ -35,7 +35,7 @@ var __importStar = (this && this.__importStar) || (function () {
 Object.defineProperty(exports, "__esModule", { value: true });
 const mongoose_1 = __importStar(require("mongoose"));
 const SalesOrderItemSchema = new mongoose_1.Schema({
-    item: { type: mongoose_1.Schema.Types.ObjectId, ref: 'Product', required: true },
+    item: { type: mongoose_1.Schema.Types.ObjectId, ref: 'Product', required: false },
     description: { type: String },
     quantity: { type: Number, required: true, default: 1 },
     rate: { type: Number, required: true, default: 0 },
@@ -46,13 +46,13 @@ const SalesOrderItemSchema = new mongoose_1.Schema({
 const SalesOrderSchema = new mongoose_1.Schema({
     orgId: { type: String },
     companyId: { type: String },
-    salesOrderNumber: { type: String, required: true, unique: true },
+    salesOrderNumber: { type: String, required: true },
     customer: { type: mongoose_1.Schema.Types.ObjectId, ref: 'ClientAccount', required: true },
     salesOrderDate: { type: Date, required: true, default: Date.now },
     expectedShipmentDate: { type: Date },
     status: {
         type: String,
-        enum: ['Draft', 'Open', 'Confirmed', 'Closed', 'Cancelled', 'Invoiced'],
+        enum: ['Draft', 'Open', 'Confirmed', 'Closed', 'Cancelled', 'Invoiced', 'Fulfilled'],
         default: 'Open'
     },
     approvalStatus: {
@@ -79,8 +79,11 @@ const SalesOrderSchema = new mongoose_1.Schema({
     notes: { type: String },
     terms: { type: String },
     createdBy: { type: String, default: 'system' },
-    source: { type: String, enum: ['books', 'billing', 'inventory', 'pos', 'system'], default: 'books', index: true },
+    source: { type: String, enum: ['books', 'billing', 'inventory', 'pos', 'crm', 'system'], default: 'books', index: true },
+    crmClientId: { type: String, index: true },
+    crmDealId: { type: String, index: true },
     fulfillmentStatus: { type: String, enum: ['Unfulfilled', 'PartiallyFulfilled', 'Fulfilled'], default: 'Unfulfilled' },
     backorderOf: { type: mongoose_1.Schema.Types.ObjectId, ref: 'SalesOrder' }
 }, { timestamps: true });
+SalesOrderSchema.index({ orgId: 1, salesOrderNumber: 1 }, { unique: true });
 exports.default = mongoose_1.default.model('SalesOrder', SalesOrderSchema);

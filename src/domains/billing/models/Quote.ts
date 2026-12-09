@@ -49,7 +49,10 @@ export interface IQuote extends Document {
   notes?: string;
   terms?: string;
   createdBy: string;
-  source?: 'books' | 'billing' | 'inventory' | 'pos' | 'system';
+  source?: 'books' | 'billing' | 'inventory' | 'pos' | 'crm' | 'system';
+  crmClientId?: string;
+  crmDealId?: string;
+  idempotencyKey?: string;
   // Enterprise Features
   version?: number;
   parentQuoteId?: mongoose.Types.ObjectId;
@@ -124,7 +127,10 @@ const QuoteSchema = new Schema<IQuote>({
   notes: { type: String },
   terms: { type: String },
   createdBy: { type: String, default: 'system' },
-  source: { type: String, enum: ['books', 'billing', 'inventory', 'pos', 'system'], default: 'books', index: true },
+  source: { type: String, enum: ['books', 'billing', 'inventory', 'pos', 'crm', 'system'], default: 'books', index: true },
+  crmClientId: { type: String, index: true },
+  crmDealId: { type: String, index: true },
+  idempotencyKey: { type: String, index: true },
   version: { type: Number, default: 1 },
   parentQuoteId: { type: Schema.Types.ObjectId, ref: 'Quote' },
   eSignature: {

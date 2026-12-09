@@ -35,7 +35,7 @@ var __importStar = (this && this.__importStar) || (function () {
 Object.defineProperty(exports, "__esModule", { value: true });
 const mongoose_1 = __importStar(require("mongoose"));
 const RecurringInvoiceItemSchema = new mongoose_1.Schema({
-    item: { type: mongoose_1.Schema.Types.ObjectId, ref: 'Product', required: true },
+    item: { type: mongoose_1.Schema.Types.ObjectId, ref: 'Product', required: false },
     description: { type: String },
     quantity: { type: Number, required: true, default: 1 },
     rate: { type: Number, required: true, default: 0 },
@@ -74,7 +74,9 @@ const RecurringInvoiceSchema = new mongoose_1.Schema({
     notes: { type: String },
     terms: { type: String },
     createdBy: { type: String, default: 'system' },
-    source: { type: String, enum: ['books', 'billing', 'inventory', 'pos', 'system'], default: 'billing', index: true }
+    source: { type: String, enum: ['books', 'billing', 'inventory', 'pos', 'crm', 'system'], default: 'billing', index: true },
+    crmClientId: { type: String, index: true },
+    crmDealId: { type: String, index: true }
 }, { timestamps: true, strict: false });
 const RecurringInvoiceModel = mongoose_1.default.models.RecurringInvoice || mongoose_1.default.model('RecurringInvoice', RecurringInvoiceSchema, 'recurringinvoices');
 exports.default = RecurringInvoiceModel;

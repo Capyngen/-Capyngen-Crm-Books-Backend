@@ -2,8 +2,12 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.getTdsReturn = exports.getGSTR3B = exports.getGSTR2B = exports.getGSTR1 = void 0;
 const GstComplianceService_1 = require("../services/GstComplianceService");
+const tenantFilter_1 = require("../../../core/utils/tenantFilter");
 const getOrgId = (req) => {
-    return String(req.org?._id || req.headers?.['x-org-id'] || 'default-org');
+    const orgId = (0, tenantFilter_1.resolveStrictOrgId)(req);
+    if (!orgId)
+        throw Object.assign(new Error('Unauthorized: Organization context is required'), { statusCode: 401 });
+    return orgId;
 };
 const getGSTR1 = async (req, res) => {
     try {

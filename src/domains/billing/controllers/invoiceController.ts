@@ -8,6 +8,7 @@ import Invoice from '../models/Invoice';
 import { ApprovalWorkflowService } from '../../../core/services/ApprovalWorkflowService';
 import { UserOrganization } from '../../core/models/UserOrganization';
 import { buildTenantFilter, resolveStrictOrgId } from '../../../core/utils/tenantFilter';
+import { WebhookDispatcherService } from '../services/WebhookDispatcherService';
 
 export const createInvoice = async (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -120,6 +121,17 @@ export const createInvoice = async (req: Request, res: Response, next: NextFunct
       } catch (eventErr) {
         console.warn('Invoice eventBus error:', eventErr);
       }
+
+      WebhookDispatcherService.dispatchBillingEvent(orgId, 'invoice.created', {
+        crmClientId: (invoice as any).crmClientId,
+        crmDealId: (invoice as any).crmDealId,
+        customerId: invoice.customer?._id?.toString() || invoice.customer?.toString(),
+        invoiceNumber: invoice.invoiceNumber,
+        number: invoice.invoiceNumber,
+        total: invoice.total,
+        currency: (invoice as any).currency || 'INR',
+        status: invoice.status
+      }, { domain: 'billing', entityId: invoice._id.toString() }).catch(() => {});
     }
 
     res.status(201).json({ success: true, data: invoice });
@@ -211,6 +223,31 @@ export const updateInvoice = async (req: Request, res: Response, next: NextFunct
 
     const invoice = await Invoice.findOneAndUpdate({ _id: req.params.id, ...tenantFilter }, req.body, { new: true, runValidators: true }).populate('customer').populate('items.item');
     if (!invoice) return res.status(404).json({ success: false, message: 'Invoice not found' });
+
+    if (originalInvoice.status !== 'Paid' && invoice.status === 'Paid') {
+      WebhookDispatcherService.dispatchBillingEvent(orgId, 'invoice.paid', {
+        crmClientId: (invoice as any).crmClientId,
+        crmDealId: (invoice as any).crmDealId,
+        customerId: (invoice.customer as any)?._id?.toString() || invoice.customer?.toString(),
+        invoiceNumber: invoice.invoiceNumber,
+        number: invoice.invoiceNumber,
+        total: invoice.total,
+        amount: invoice.total,
+        currency: (invoice as any).currency || 'INR',
+        status: 'Paid'
+      }, { domain: 'billing', entityId: invoice._id.toString() }).catch(() => {});
+    } else if (originalInvoice.status === 'Draft' && invoice.status !== 'Draft' && invoice.status !== 'Void' && invoice.status !== 'Pending Approval') {
+      WebhookDispatcherService.dispatchBillingEvent(orgId, 'invoice.created', {
+        crmClientId: (invoice as any).crmClientId,
+        crmDealId: (invoice as any).crmDealId,
+        customerId: (invoice.customer as any)?._id?.toString() || invoice.customer?.toString(),
+        invoiceNumber: invoice.invoiceNumber,
+        number: invoice.invoiceNumber,
+        total: invoice.total,
+        currency: (invoice as any).currency || 'INR',
+        status: invoice.status
+      }, { domain: 'billing', entityId: invoice._id.toString() }).catch(() => {});
+    }
 
     if (invoice.status === 'Void') {
       await LedgerService.voidTransaction(orgId, invoice._id.toString(), new Date());

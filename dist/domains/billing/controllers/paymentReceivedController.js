@@ -42,6 +42,7 @@ const Invoice_1 = __importDefault(require("../models/Invoice"));
 const PostingEngine_1 = require("../../books/services/PostingEngine");
 const ApprovalWorkflowService_1 = require("../../../core/services/ApprovalWorkflowService");
 const tenantFilter_1 = require("../../../core/utils/tenantFilter");
+const WebhookDispatcherService_1 = require("../services/WebhookDispatcherService");
 const createPaymentReceived = async (req, res, next) => {
     try {
         const { orgId, user, userId } = await ApprovalWorkflowService_1.ApprovalWorkflowService.resolveUserContext(req);
@@ -55,10 +56,19 @@ const createPaymentReceived = async (req, res, next) => {
             invoice: inv.invoice || inv.invoiceId,
             amountApplied: Number(inv.amountApplied ?? inv.amount ?? 0)
         }));
+        const totalAmount = Number(req.body.amount || 0);
+        const totalApplied = invoices.reduce((s, it) => s + Number(it.amountApplied || 0), 0);
+        const amountUsed = Math.min(totalAmount, totalApplied);
+        const unusedAmount = Math.max(0, Math.round((totalAmount - amountUsed) * 100) / 100);
+        const computedStatus = amountUsed <= 0 ? 'Unused' : unusedAmount === 0 ? 'Closed' : 'Partially Used';
         const payment = await PaymentReceived_1.default.create({
             ...req.body,
             customer,
             invoices,
+            amountUsed,
+            unusedAmount,
+            amountInExcess: unusedAmount,
+            status: computedStatus,
             paymentNumber,
             companyId: orgId,
             orgId,
@@ -78,17 +88,19 @@ const createPaymentReceived = async (req, res, next) => {
         catch (glErr) {
             console.error('Failed to post payment received to GL:', glErr);
         }
-        // 2. Realize Invoice Balances & Status transitions
+        // 2. Realize Invoice Balances & Status transitions (scoped by org)
         if (payment.invoices && Array.isArray(payment.invoices)) {
+            const tenantScope = (0, tenantFilter_1.buildTenantFilter)(orgId);
             for (const invEntry of payment.invoices) {
                 const invId = invEntry.invoice || invEntry.invoiceId;
                 const amountPaid = Number(invEntry.amountApplied || invEntry.amount || 0);
                 if (invId && amountPaid > 0) {
-                    const inv = await Invoice_1.default.findById(invId);
+                    const inv = await Invoice_1.default.findOne({ _id: invId, ...tenantScope });
                     if (inv) {
                         const currentBal = inv.balanceDue ?? inv.total;
                         const newBal = Math.max(0, currentBal - amountPaid);
                         inv.balanceDue = newBal;
+                        inv.amountPaid = Number(inv.amountPaid || 0) + amountPaid;
                         if (newBal === 0) {
                             inv.status = 'Paid';
                         }
@@ -96,6 +108,19 @@ const createPaymentReceived = async (req, res, next) => {
                             inv.status = 'PartiallyPaid';
                         }
                         await inv.save();
+                        if (newBal === 0) {
+                            WebhookDispatcherService_1.WebhookDispatcherService.dispatchBillingEvent(orgId, 'invoice.paid', {
+                                crmClientId: inv.crmClientId,
+                                crmDealId: inv.crmDealId,
+                                customerId: inv.customer?.toString(),
+                                invoiceNumber: inv.invoiceNumber,
+                                number: inv.invoiceNumber,
+                                total: inv.total,
+                                amount: amountPaid,
+                                currency: inv.currency || 'INR',
+                                status: 'Paid'
+                            }, { domain: 'billing', entityId: inv._id.toString() }).catch(() => { });
+                        }
                     }
                 }
             }

@@ -13,18 +13,17 @@ const getPurchaseReceives = async (req, res, next) => {
             return res.status(500).json({ success: false, message: 'DB connection unavailable' });
         const tenantFilter = (0, tenantFilter_1.buildTenantFilter)(req);
         const docs = await db.collection('purchasereceives').find(tenantFilter).sort({ createdAt: -1 }).toArray();
-        // Map fields for frontend consumption
-        const mapped = docs.map(d => ({
+        const mapped = docs.map((d) => ({
             _id: d._id.toString(),
             id: d._id.toString(),
             grnNumber: d.grnNumber || d.receiveNumber || `GRN-${d._id.toString().slice(-4).toUpperCase()}`,
             receiveNumber: d.receiveNumber || d.grnNumber,
-            poNumber: d.poNumber || 'PO-SPINNY-001',
-            vendor: d.vendorName || d.vendor || 'Supplier',
-            vendorName: d.vendorName || d.vendor,
-            warehouse: d.warehouseName || d.warehouse || 'Spinny Central Fulfillment Hub',
-            warehouseName: d.warehouseName || d.warehouse,
-            receivedQty: Number(d.receivedQty || d.items?.[0]?.quantityReceived || 50),
+            poNumber: d.poNumber || '',
+            vendor: d.vendorName || (typeof d.vendor === 'string' ? d.vendor : d.vendor?.displayName || d.vendor?.companyName || d.vendor?.name || 'Supplier'),
+            vendorName: d.vendorName || (typeof d.vendor === 'string' ? d.vendor : d.vendor?.displayName || d.vendor?.companyName || d.vendor?.name || 'Supplier'),
+            warehouse: d.warehouseName || (typeof d.warehouse === 'string' ? d.warehouse : d.warehouse?.name || 'Primary Warehouse'),
+            warehouseName: d.warehouseName || (typeof d.warehouse === 'string' ? d.warehouse : d.warehouse?.name || 'Primary Warehouse'),
+            receivedQty: Number(d.receivedQty ?? d.items?.[0]?.quantityReceived ?? 0),
             qcStatus: d.qcStatus || 'QC Passed',
             status: d.status || 'Received',
             date: d.date || (d.receiveDate ? new Date(d.receiveDate).toISOString().split('T')[0] : new Date().toISOString().split('T')[0]),
@@ -46,18 +45,34 @@ const getPurchaseReceiveById = async (req, res, next) => {
         const tenantFilter = (0, tenantFilter_1.buildTenantFilter)(req);
         const idStr = String(req.params.id);
         const query = {
-            $or: [
-                mongoose_1.default.isValidObjectId(idStr) ? { _id: new mongoose_1.default.Types.ObjectId(idStr) } : null,
-                { _id: idStr },
-                { id: idStr },
-                { grnNumber: idStr }
-            ].filter(Boolean),
-            ...tenantFilter
+            $and: [
+                tenantFilter,
+                {
+                    $or: [
+                        mongoose_1.default.isValidObjectId(idStr) ? { _id: new mongoose_1.default.Types.ObjectId(idStr) } : null,
+                        { _id: idStr },
+                        { id: idStr },
+                        { grnNumber: idStr }
+                    ].filter(Boolean)
+                }
+            ]
         };
         const doc = await db.collection('purchasereceives').findOne(query);
         if (!doc)
             return res.status(404).json({ success: false, message: 'Purchase receive not found' });
-        res.status(200).json({ success: true, data: doc });
+        const mapped = {
+            ...doc,
+            _id: doc._id.toString(),
+            id: doc._id.toString(),
+            grnNumber: doc.grnNumber || doc.receiveNumber || `GRN-${doc._id.toString().slice(-4).toUpperCase()}`,
+            receiveNumber: doc.receiveNumber || doc.grnNumber,
+            poNumber: doc.poNumber || '',
+            vendorName: doc.vendorName || (typeof doc.vendor === 'string' ? doc.vendor : doc.vendor?.displayName || doc.vendor?.companyName || doc.vendor?.name || 'Supplier'),
+            vendor: doc.vendorName || (typeof doc.vendor === 'string' ? doc.vendor : doc.vendor?.displayName || doc.vendor?.companyName || doc.vendor?.name || 'Supplier'),
+            warehouseName: doc.warehouseName || (typeof doc.warehouse === 'string' ? doc.warehouse : doc.warehouse?.name || 'Primary Warehouse'),
+            warehouse: doc.warehouseName || (typeof doc.warehouse === 'string' ? doc.warehouse : doc.warehouse?.name || 'Primary Warehouse'),
+        };
+        res.status(200).json({ success: true, data: mapped });
     }
     catch (error) {
         next(error);
@@ -69,13 +84,17 @@ const createPurchaseReceive = async (req, res, next) => {
         const db = mongoose_1.default.connection.db;
         if (!db)
             return res.status(500).json({ success: false, message: 'DB connection unavailable' });
-        const orgId = req.org?._id?.toString() || req.headers['x-org-id'] || '6aa797278d301b4735f1d322';
+        const orgId = (0, tenantFilter_1.resolveStrictOrgId)(req);
+        if (!orgId) {
+            return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+        }
         const newDoc = {
             ...req.body,
             _id: new mongoose_1.default.Types.ObjectId(),
             orgId,
-            companyId: new mongoose_1.default.Types.ObjectId(orgId),
+            companyId: mongoose_1.default.Types.ObjectId.isValid(orgId) ? new mongoose_1.default.Types.ObjectId(orgId) : orgId,
             grnNumber: req.body.grnNumber || req.body.receiveNumber || `GRN-${Date.now().toString().slice(-4)}`,
+            stockApplied: false,
             createdAt: new Date(),
             updatedAt: new Date()
         };

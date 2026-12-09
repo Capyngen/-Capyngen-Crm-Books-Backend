@@ -3,7 +3,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.requireModule = exports.isLocalDevHost = exports.extractSubdomainFromHost = exports.resolveHost = exports.normalizeEntitlementProduct = exports.normalizeHostProductSegment = exports.isTenantWorkspaceHost = void 0;
+exports.requireProduct = exports.requireModule = exports.isLocalDevHost = exports.extractSubdomainFromHost = exports.resolveHost = exports.normalizeEntitlementProduct = exports.normalizeHostProductSegment = exports.isTenantWorkspaceHost = void 0;
 exports.fetchEntitlements = fetchEntitlements;
 exports.getEntitlements = getEntitlements;
 exports.getEntitlementsByProduct = getEntitlementsByProduct;
@@ -294,3 +294,28 @@ const requireModule = (key) => (req, res, next) => {
     return res.status(403).json({ success: false, message: `Module '${key}' not in plan` });
 };
 exports.requireModule = requireModule;
+/**
+ * Enforces that the requested product (e.g., 'inventory', 'accounts', 'billing')
+ * is actively included in the tenant's Orinite subscribed products list.
+ */
+const requireProduct = (requiredProduct) => (req, res, next) => {
+    const tenant = req.tenant;
+    if (!tenant) {
+        return res.status(403).json({ success: false, message: 'Workspace entitlement context missing' });
+    }
+    const normalizedRequired = (0, exports.normalizeEntitlementProduct)(requiredProduct);
+    const products = Array.isArray(tenant.products)
+        ? tenant.products.map((p) => (0, exports.normalizeEntitlementProduct)(p))
+        : [];
+    if (tenant.subscription?.locked) {
+        return res.status(403).json({ success: false, message: 'Workspace subscription is locked' });
+    }
+    if (products.includes(normalizedRequired)) {
+        return next();
+    }
+    return res.status(403).json({
+        success: false,
+        message: `Product '${requiredProduct}' is not included in your active subscription plan.`,
+    });
+};
+exports.requireProduct = requireProduct;

@@ -10,6 +10,7 @@ const Invoice_1 = __importDefault(require("../../billing/models/Invoice"));
 const ApprovalWorkflowService_1 = require("../../../core/services/ApprovalWorkflowService");
 const PostingEngine_1 = require("../../books/services/PostingEngine");
 const Item_1 = __importDefault(require("../models/Item"));
+const tenantFilter_1 = require("../../../core/utils/tenantFilter");
 const createDeliveryChallan = async (req, res, next) => {
     try {
         const { orgId, user, userId, userRole, roleId } = await ApprovalWorkflowService_1.ApprovalWorkflowService.resolveUserContext(req);
@@ -174,7 +175,9 @@ exports.deleteDeliveryChallan = deleteDeliveryChallan;
 const convertToInvoice = async (req, res, next) => {
     try {
         const { orgId, user, userId } = await ApprovalWorkflowService_1.ApprovalWorkflowService.resolveUserContext(req);
-        const dc = await DeliveryChallan_1.default.findById(req.params.id);
+        if (!orgId)
+            return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+        const dc = await DeliveryChallan_1.default.findOne((0, tenantFilter_1.scopedIdFilter)(String(req.params.id), orgId));
         if (!dc)
             return res.status(404).json({ success: false, message: 'Delivery Challan not found' });
         let nextNum = (await Invoice_1.default.countDocuments({ $or: [{ orgId }, { companyId: orgId }] })) + 1;

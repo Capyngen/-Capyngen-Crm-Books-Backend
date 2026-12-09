@@ -4,20 +4,14 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.deleteTimeEntry = exports.updateTimeEntry = exports.createTimeEntry = exports.getTimeEntryById = exports.getTimeEntries = void 0;
-const mongoose_1 = __importDefault(require("mongoose"));
 const TimeEntry_1 = __importDefault(require("../models/TimeEntry"));
+const tenantFilter_1 = require("../../../core/utils/tenantFilter");
 const getTimeEntries = async (req, res) => {
     try {
-        const orgId = String(req.org?._id ||
-            req.headers['x-org-id'] ||
-            req.headers['x-company-id'] ||
-            '6aa797278d301b4735f1d322');
-        const conditions = [{ orgId }, { companyId: orgId }];
-        if (mongoose_1.default.Types.ObjectId.isValid(orgId)) {
-            const objId = new mongoose_1.default.Types.ObjectId(orgId);
-            conditions.push({ orgId: objId }, { companyId: objId });
-        }
-        const filter = { $or: conditions };
+        const orgId = (0, tenantFilter_1.resolveStrictOrgId)(req);
+        if (!orgId)
+            return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+        const filter = (0, tenantFilter_1.buildTenantFilter)(orgId);
         const entries = await TimeEntry_1.default.find(filter)
             .populate('project', 'projectName projectCode customer')
             .populate('projectId', 'projectName projectCode customer')
@@ -40,7 +34,10 @@ const getTimeEntries = async (req, res) => {
 exports.getTimeEntries = getTimeEntries;
 const getTimeEntryById = async (req, res) => {
     try {
-        const entry = await TimeEntry_1.default.findById(req.params.id)
+        const orgId = (0, tenantFilter_1.resolveStrictOrgId)(req);
+        if (!orgId)
+            return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+        const entry = await TimeEntry_1.default.findOne((0, tenantFilter_1.scopedIdFilter)(String(req.params.id), orgId))
             .populate('project', 'projectName projectCode customer')
             .populate('projectId', 'projectName projectCode customer');
         if (!entry)
@@ -60,7 +57,9 @@ const getTimeEntryById = async (req, res) => {
 exports.getTimeEntryById = getTimeEntryById;
 const createTimeEntry = async (req, res) => {
     try {
-        const orgId = String(req.org?._id || req.headers['x-org-id'] || '6aa797278d301b4735f1d322');
+        const orgId = (0, tenantFilter_1.resolveStrictOrgId)(req);
+        if (!orgId)
+            return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
         const entry = new TimeEntry_1.default({
             ...req.body,
             companyId: orgId,
@@ -76,7 +75,10 @@ const createTimeEntry = async (req, res) => {
 exports.createTimeEntry = createTimeEntry;
 const updateTimeEntry = async (req, res) => {
     try {
-        const updatedEntry = await TimeEntry_1.default.findByIdAndUpdate(req.params.id, req.body, { new: true });
+        const orgId = (0, tenantFilter_1.resolveStrictOrgId)(req);
+        if (!orgId)
+            return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+        const updatedEntry = await TimeEntry_1.default.findOneAndUpdate((0, tenantFilter_1.scopedIdFilter)(String(req.params.id), orgId), { ...req.body, orgId, companyId: orgId }, { new: true });
         if (!updatedEntry)
             return res.status(404).json({ message: 'Time Entry not found' });
         res.json(updatedEntry);
@@ -88,7 +90,10 @@ const updateTimeEntry = async (req, res) => {
 exports.updateTimeEntry = updateTimeEntry;
 const deleteTimeEntry = async (req, res) => {
     try {
-        const deletedEntry = await TimeEntry_1.default.findByIdAndDelete(req.params.id);
+        const orgId = (0, tenantFilter_1.resolveStrictOrgId)(req);
+        if (!orgId)
+            return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+        const deletedEntry = await TimeEntry_1.default.findOneAndDelete((0, tenantFilter_1.scopedIdFilter)(String(req.params.id), orgId));
         if (!deletedEntry)
             return res.status(404).json({ message: 'Time Entry not found' });
         res.json({ message: 'Time Entry deleted' });

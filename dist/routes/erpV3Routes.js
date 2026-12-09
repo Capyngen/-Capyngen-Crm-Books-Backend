@@ -6,12 +6,18 @@ Object.defineProperty(exports, "__esModule", { value: true });
 const express_1 = require("express");
 const ERPConfig_1 = __importDefault(require("../core/models/ERPConfig"));
 const EnterpriseV3MasterService_1 = require("../core/services/EnterpriseV3MasterService");
+const PlanQuotaService_1 = require("../core/services/PlanQuotaService");
+const tenantFilter_1 = require("../core/utils/tenantFilter");
 const router = (0, express_1.Router)();
-// Helper to extract orgId
 const getOrgId = (req) => {
-    const h = req.headers['x-org-id'];
-    const headerVal = Array.isArray(h) ? h[0] : h;
-    return String(req.orgId || req.user?.orgId || headerVal || '6aa797278d301b4735f1d322');
+    const orgId = (0, tenantFilter_1.resolveStrictOrgId)(req);
+    if (!orgId) {
+        throw Object.assign(new Error('Unauthorized: Organization context is required'), { statusCode: 401 });
+    }
+    return orgId;
+};
+const getActorId = (req) => {
+    return String(req.user?._id || req.user?.id || req.user?.email || '');
 };
 // 1. Get Dynamic ERP Configuration
 router.get('/config', async (req, res) => {
@@ -52,7 +58,7 @@ router.get('/atp/:itemId', async (req, res) => {
 router.post('/inbound/receipt', async (req, res) => {
     try {
         const orgId = getOrgId(req);
-        const userId = req.user?.id || 'SYSTEM';
+        const userId = getActorId(req);
         const result = await EnterpriseV3MasterService_1.EnterpriseV3MasterService.executeInboundReceipt({
             orgId,
             ...req.body,
@@ -68,7 +74,7 @@ router.post('/inbound/receipt', async (req, res) => {
 router.post('/outbound/fulfill', async (req, res) => {
     try {
         const orgId = getOrgId(req);
-        const userId = req.user?.id || 'SYSTEM';
+        const userId = getActorId(req);
         const result = await EnterpriseV3MasterService_1.EnterpriseV3MasterService.executeOutboundFulfillment({
             orgId,
             ...req.body,
@@ -98,7 +104,7 @@ router.post('/subscriptions/ssp-allocate', async (req, res) => {
 router.post('/audits/cycle-count-scrap', async (req, res) => {
     try {
         const orgId = getOrgId(req);
-        const userId = req.user?.id || 'SYSTEM';
+        const userId = getActorId(req);
         const result = await EnterpriseV3MasterService_1.EnterpriseV3MasterService.executeCycleCountAndScrap({
             orgId,
             ...req.body,
@@ -114,7 +120,7 @@ router.post('/audits/cycle-count-scrap', async (req, res) => {
 router.post('/returns/rma', async (req, res) => {
     try {
         const orgId = getOrgId(req);
-        const userId = req.user?.id || 'SYSTEM';
+        const userId = getActorId(req);
         const result = await EnterpriseV3MasterService_1.EnterpriseV3MasterService.executeReturnsAndRTO({
             orgId,
             ...req.body,
@@ -130,7 +136,7 @@ router.post('/returns/rma', async (req, res) => {
 router.post('/finance/operation', async (req, res) => {
     try {
         const orgId = getOrgId(req);
-        const userId = req.user?.id || 'SYSTEM';
+        const userId = getActorId(req);
         const result = await EnterpriseV3MasterService_1.EnterpriseV3MasterService.executeFinanceOperations({
             orgId,
             ...req.body,
@@ -146,7 +152,7 @@ router.post('/finance/operation', async (req, res) => {
 router.post('/ground/exception', async (req, res) => {
     try {
         const orgId = getOrgId(req);
-        const userId = req.user?.id || 'SYSTEM';
+        const userId = getActorId(req);
         const result = await EnterpriseV3MasterService_1.EnterpriseV3MasterService.executeFlow11GroundExceptions({
             orgId,
             ...req.body,
@@ -156,6 +162,17 @@ router.post('/ground/exception', async (req, res) => {
     }
     catch (error) {
         res.status(400).json({ success: false, message: error.message });
+    }
+});
+// 11. Live Dynamic Plan Quotas & Resource Usage
+router.get('/plan-quotas', async (req, res) => {
+    try {
+        const orgId = getOrgId(req);
+        const summary = await PlanQuotaService_1.PlanQuotaService.getQuotaSummary(orgId);
+        res.json({ success: true, data: summary });
+    }
+    catch (error) {
+        res.status(500).json({ success: false, message: error.message });
     }
 });
 exports.default = router;

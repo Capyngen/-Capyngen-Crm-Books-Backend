@@ -12,27 +12,32 @@ const tenantFilter_1 = require("../../../core/utils/tenantFilter");
 const getPutaways = async (req, res, next) => {
     try {
         const tenantFilter = (0, tenantFilter_1.buildTenantFilter)(req);
-        const filter = { ...tenantFilter };
+        const andConditions = [tenantFilter];
         if (req.query.status) {
-            filter.status = req.query.status;
+            andConditions.push({ status: req.query.status });
         }
         if (req.query.vendor) {
-            filter.$or = [
-                { vendor: req.query.vendor },
-                { vendorName: { $regex: String(req.query.vendor), $options: 'i' } }
-            ];
+            andConditions.push({
+                $or: [
+                    { vendor: req.query.vendor },
+                    { vendorName: { $regex: String(req.query.vendor), $options: 'i' } }
+                ]
+            });
         }
         if (req.query.search) {
             const s = String(req.query.search);
-            filter.$or = [
-                { putawayNumber: { $regex: s, $options: 'i' } },
-                { grnNumber: { $regex: s, $options: 'i' } },
-                { itemName: { $regex: s, $options: 'i' } },
-                { vendorName: { $regex: s, $options: 'i' } },
-                { targetBin: { $regex: s, $options: 'i' } },
-                { batchNumber: { $regex: s, $options: 'i' } }
-            ];
+            andConditions.push({
+                $or: [
+                    { putawayNumber: { $regex: s, $options: 'i' } },
+                    { grnNumber: { $regex: s, $options: 'i' } },
+                    { itemName: { $regex: s, $options: 'i' } },
+                    { vendorName: { $regex: s, $options: 'i' } },
+                    { targetBin: { $regex: s, $options: 'i' } },
+                    { batchNumber: { $regex: s, $options: 'i' } }
+                ]
+            });
         }
+        const filter = { $and: andConditions };
         const page = Math.max(1, parseInt(String(req.query.page || '1'), 10));
         const limit = Math.max(1, parseInt(String(req.query.limit || '50'), 10));
         const skip = (page - 1) * limit;
@@ -61,16 +66,12 @@ exports.getPutaways = getPutaways;
 const getPutawayById = async (req, res, next) => {
     try {
         const tenantFilter = (0, tenantFilter_1.buildTenantFilter)(req);
-        const id = req.params.id;
+        const id = String(req.params.id);
         const isObjId = mongoose_1.default.isValidObjectId(id);
         const orConditions = [{ putawayNumber: id }, { order: id }];
         if (isObjId)
             orConditions.unshift({ _id: id });
-        const filter = {
-            $or: orConditions,
-            ...tenantFilter
-        };
-        const doc = await Putaway_1.default.findOne(filter);
+        const doc = await Putaway_1.default.findOne({ $and: [tenantFilter, { $or: orConditions }] });
         if (!doc) {
             return res.status(404).json({ success: false, message: 'Putaway order not found' });
         }
@@ -83,17 +84,14 @@ const getPutawayById = async (req, res, next) => {
 exports.getPutawayById = getPutawayById;
 const createPutaway = async (req, res, next) => {
     try {
-        const tenantFilter = (0, tenantFilter_1.buildTenantFilter)(req);
-        const orgId = tenantFilter.orgId ||
-            tenantFilter.companyId ||
-            req.org?._id?.toString() ||
-            req.user?.companyId ||
-            'SYSTEM';
+        const orgId = (0, tenantFilter_1.resolveStrictOrgId)(req);
+        if (!orgId) {
+            return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+        }
+        const tenantFilter = (0, tenantFilter_1.buildTenantFilter)(orgId);
         let putawayNumber = req.body.putawayNumber || req.body.order;
         if (!putawayNumber) {
-            const count = await Putaway_1.default.countDocuments({
-                $or: [{ orgId }, { companyId: orgId }]
-            });
+            const count = await Putaway_1.default.countDocuments(tenantFilter);
             putawayNumber = `PW-${String(count + 1).padStart(5, '0')}`;
         }
         const doc = await Putaway_1.default.create({
@@ -104,7 +102,7 @@ const createPutaway = async (req, res, next) => {
             vendorName: req.body.vendorName || req.body.vendor,
             itemName: req.body.itemName || req.body.item,
             companyId: orgId,
-            orgId: orgId.toString()
+            orgId
         });
         res.status(201).json({
             success: true,
@@ -119,17 +117,24 @@ const createPutaway = async (req, res, next) => {
 exports.createPutaway = createPutaway;
 const completePutaway = async (req, res, next) => {
     try {
-        const tenantFilter = (0, tenantFilter_1.buildTenantFilter)(req);
-        const id = req.params.id;
+        const orgId = (0, tenantFilter_1.resolveStrictOrgId)(req);
+        if (!orgId) {
+            return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+        }
+        const tenantFilter = (0, tenantFilter_1.buildTenantFilter)(orgId);
+        const id = String(req.params.id);
         const isObjId = mongoose_1.default.isValidObjectId(id);
         const orConditions = [{ putawayNumber: id }, { order: id }];
         if (isObjId)
             orConditions.unshift({ _id: id });
-        const filter = {
-            $or: orConditions,
-            ...tenantFilter
-        };
-        const doc = await Putaway_1.default.findOneAndUpdate(filter, {
+        const existing = await Putaway_1.default.findOne({ $and: [tenantFilter, { $or: orConditions }] });
+        if (!existing) {
+            return res.status(404).json({ success: false, message: 'Putaway not found' });
+        }
+        if (existing.status === 'Put Away Completed') {
+            return res.status(200).json({ success: true, message: 'Putaway already completed', data: existing });
+        }
+        const doc = await Putaway_1.default.findOneAndUpdate({ _id: existing._id, ...tenantFilter }, {
             $set: {
                 status: 'Put Away Completed',
                 completedAt: new Date(),
@@ -139,7 +144,6 @@ const completePutaway = async (req, res, next) => {
         if (!doc) {
             return res.status(404).json({ success: false, message: 'Putaway not found' });
         }
-        // Atomic Stock Transition: Move stock from Staging to Storage Bins (ATP Active)
         const qty = Number(doc.quantity || 1);
         const itemFilter = {};
         if (doc.item && mongoose_1.default.isValidObjectId(doc.item)) {
@@ -152,24 +156,34 @@ const completePutaway = async (req, res, next) => {
             itemFilter.name = doc.itemName;
         }
         if (Object.keys(itemFilter).length > 0) {
-            const targetItem = await Item_1.default.findOne({ ...itemFilter, ...tenantFilter });
+            const targetItem = await Item_1.default.findOne({ $and: [tenantFilter, itemFilter] });
             if (targetItem) {
+                // Check if GRN already credited stockOnHand during PO convert-to-receive
+                const db = mongoose_1.default.connection.db;
+                const linkedGrn = db && doc.grnNumber
+                    ? await db.collection('purchasereceives').findOne({ $and: [tenantFilter, { grnNumber: doc.grnNumber }] })
+                    : null;
+                const stockAlreadyCreditedAtReceive = Boolean(linkedGrn?.stockApplied);
+                const incFields = {
+                    stock: qty,
+                    currentStock: qty,
+                    stockQuantity: qty,
+                };
+                if (!stockAlreadyCreditedAtReceive) {
+                    incFields.stockOnHand = qty;
+                }
                 await Item_1.default.updateOne({ _id: targetItem._id }, {
-                    $inc: {
-                        stockOnHand: qty,
-                        stock: qty
-                    },
+                    $inc: incFields,
                     $set: { updatedAt: new Date() }
                 });
-                // Record Double-Entry Stock Ledger
                 await StockLedger_1.default.create({
-                    companyId: doc.companyId || tenantFilter.companyId,
-                    orgId: doc.orgId || tenantFilter.orgId,
+                    companyId: doc.companyId || orgId,
+                    orgId: doc.orgId || orgId,
                     itemId: targetItem._id,
                     itemSku: targetItem.sku || doc.itemSku || '',
                     itemName: targetItem.name || doc.itemName || '',
-                    fromLocation: { type: 'DOCK_BAY', code: doc.stagingDock || 'Inbound Receiving Bay A-1' },
-                    toLocation: { type: 'STORAGE_BIN', code: doc.targetBin || 'BIN-RACK-B04' },
+                    fromLocation: { type: 'DOCK_BAY', code: doc.stagingDock || 'INBOUND_DOCK' },
+                    toLocation: { type: 'STORAGE_BIN', code: doc.targetBin || 'STORAGE_BIN' },
                     bucketFrom: 'INBOUND_DOCK',
                     bucketTo: 'ACTIVE_STORAGE_BINS',
                     quantity: qty,
@@ -181,7 +195,7 @@ const completePutaway = async (req, res, next) => {
                     actor: {
                         userId: req.user?._id || req.user?.id,
                         name: req.user?.name || req.user?.email || 'Warehouse Operator',
-                        role: 'Forklift Operator'
+                        role: req.user?.role || 'Warehouse Operator'
                     },
                     timestamp: new Date()
                 }).catch((err) => console.warn('Could not record stock ledger for putaway:', err));
@@ -201,10 +215,7 @@ exports.completePutaway = completePutaway;
 const updatePutaway = async (req, res, next) => {
     try {
         const tenantFilter = (0, tenantFilter_1.buildTenantFilter)(req);
-        const filter = Object.keys(tenantFilter).length > 0
-            ? { _id: req.params.id, ...tenantFilter }
-            : { _id: req.params.id };
-        const doc = await Putaway_1.default.findOneAndUpdate(filter, req.body, { new: true, runValidators: true });
+        const doc = await Putaway_1.default.findOneAndUpdate({ _id: req.params.id, ...tenantFilter }, req.body, { new: true, runValidators: true });
         if (!doc) {
             return res.status(404).json({ success: false, message: 'Putaway not found' });
         }
@@ -218,10 +229,7 @@ exports.updatePutaway = updatePutaway;
 const deletePutaway = async (req, res, next) => {
     try {
         const tenantFilter = (0, tenantFilter_1.buildTenantFilter)(req);
-        const filter = Object.keys(tenantFilter).length > 0
-            ? { _id: req.params.id, ...tenantFilter }
-            : { _id: req.params.id };
-        const doc = await Putaway_1.default.findOneAndDelete(filter);
+        const doc = await Putaway_1.default.findOneAndDelete({ _id: req.params.id, ...tenantFilter });
         if (!doc) {
             return res.status(404).json({ success: false, message: 'Putaway not found' });
         }

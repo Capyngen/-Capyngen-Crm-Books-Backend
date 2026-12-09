@@ -14,23 +14,13 @@ const CreditNote_1 = __importDefault(require("../models/CreditNote"));
 const Expense_1 = __importDefault(require("../../books/models/Expense"));
 const TimeEntry_1 = __importDefault(require("../../books/models/TimeEntry"));
 const Project_1 = require("../../books/models/Project");
+const tenantFilter_1 = require("../../../core/utils/tenantFilter");
 class BillingReportsService {
     /**
-     * Resilient multi-tenant filter supporting both ObjectId and string orgId / companyId.
+     * Fail-closed multi-tenant filter supporting both ObjectId and string orgId / companyId.
      */
     static getOrgFilter(orgId) {
-        if (!orgId || orgId === 'SYSTEM')
-            return {};
-        const isObjectId = mongoose_1.default.Types.ObjectId.isValid(orgId);
-        const orgObjId = isObjectId ? new mongoose_1.default.Types.ObjectId(orgId) : orgId;
-        return {
-            $or: [
-                { orgId: orgId },
-                { orgId: orgObjId },
-                { companyId: orgId },
-                { companyId: orgObjId }
-            ]
-        };
+        return (0, tenantFilter_1.buildTenantFilter)(orgId);
     }
     // ==========================================
     // CATEGORY 1: SUBSCRIPTION & MRR ANALYTICS

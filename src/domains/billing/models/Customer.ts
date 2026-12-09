@@ -39,6 +39,9 @@ export interface ICustomer extends Document {
   name: string;      // CRM uses 'name' for the display name
   legalName?: string;
   taxId?: string;
+  gstin?: string;
+  crmClientId?: string;
+  crmUpdatedAt?: Date;
   industry?: string;
   primaryContact?: ICrmPrimaryContact;
   billingInfo?: ICrmBillingInfo;
@@ -102,9 +105,12 @@ const ContactPersonSchema = new Schema({
 const CustomerSchema: Schema = new Schema({
   // CRM Base Fields
   companyId: { type: String },
+  crmClientId: { type: String, index: true },
+  crmUpdatedAt: { type: Date },
   name: { type: String, required: true },
   legalName: { type: String },
   taxId: { type: String },
+  gstin: { type: String },
   industry: { type: String },
   primaryContact: {
     name: String,
@@ -139,7 +145,7 @@ const CustomerSchema: Schema = new Schema({
   contactPersons: [ContactPersonSchema],
   portalAccess: { type: Boolean, default: false },
   remarks: { type: String },
-  status: { type: String, enum: ['Active', 'Inactive', 'ACTIVE', 'INACTIVE'], default: 'ACTIVE' },
+  status: { type: String, enum: ['Active', 'Inactive', 'ACTIVE', 'INACTIVE', 'active', 'inactive'], default: 'ACTIVE' },
   receivables: { type: Number, default: 0 },
   unusedCredits: { type: Number, default: 0 },
   createdBy: { type: String },

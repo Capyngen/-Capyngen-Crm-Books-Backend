@@ -37,7 +37,7 @@ const mongoose_1 = __importStar(require("mongoose"));
 require("./Customer");
 require("../../inventory/models/Item");
 const InvoiceItemSchema = new mongoose_1.Schema({
-    item: { type: mongoose_1.Schema.Types.ObjectId, ref: 'Product', required: true },
+    item: { type: mongoose_1.Schema.Types.ObjectId, ref: 'Product', required: false },
     description: { type: String },
     quantity: { type: Number, required: true, default: 1 },
     rate: { type: Number, required: true, default: 0 },
@@ -102,7 +102,9 @@ const InvoiceSchema = new mongoose_1.Schema({
     notes: { type: String },
     terms: { type: String },
     createdBy: { type: String, default: 'system' },
-    source: { type: String, enum: ['books', 'billing', 'inventory', 'pos', 'system'], default: 'books', index: true },
+    source: { type: String, enum: ['books', 'billing', 'inventory', 'pos', 'crm', 'system'], default: 'books', index: true },
+    crmClientId: { type: String, index: true },
+    crmDealId: { type: String, index: true },
     invoiceType: { type: String, enum: ['Standard', 'Proforma', 'Retainer', 'Consolidated'], default: 'Standard' },
     milestoneId: { type: mongoose_1.Schema.Types.ObjectId, ref: 'ProjectMilestone' },
     consolidatedFrom: [{ type: mongoose_1.Schema.Types.ObjectId, ref: 'Invoice' }]

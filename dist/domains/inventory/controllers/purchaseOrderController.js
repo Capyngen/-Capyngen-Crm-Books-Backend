@@ -1,4 +1,37 @@
 "use strict";
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
 var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
@@ -46,6 +79,7 @@ const createPurchaseOrder = async (req, res, next) => {
             ...req.body,
             vendorId,
             poNumber,
+            orderDate: req.body.orderDate ? new Date(req.body.orderDate) : new Date(),
             subTotal,
             totalAmount,
             currency: req.body.currency || 'INR',
@@ -212,6 +246,29 @@ const convertToBill = async (req, res, next) => {
         });
         po.status = 'Billed';
         await po.save();
+        // Post Bill to General Ledger & Journal consistently
+        try {
+            const { PostingEngine } = await Promise.resolve().then(() => __importStar(require('../../books/services/PostingEngine')));
+            await PostingEngine.handleEvent('BILL_APPROVED', {
+                billId: newBill._id.toString(),
+                companyId: String(orgId),
+                vendorId: newBill.vendorId?.toString(),
+                subTotal: newBill.subTotal || 0,
+                taxTotal: newBill.taxTotal || 0,
+                grandTotal: newBill.totalAmount || 0,
+                billDate: newBill.billDate,
+                billNumber: newBill.billNumber
+            });
+        }
+        catch (glErr) {
+            console.error('Failed to post converted PO Bill to GL:', glErr);
+        }
+        try {
+            await Promise.resolve().then(() => __importStar(require('../../../core/events/eventBus'))).then(m => m.eventBus.emitAsync(m.EVENTS.BILL_CREATED, { bill: newBill, companyId: String(orgId) }));
+        }
+        catch (evErr) {
+            console.warn('PO Bill eventBus error:', evErr);
+        }
         res.status(201).json({
             success: true,
             message: 'Purchase Order successfully converted to Bill',
@@ -234,8 +291,9 @@ const convertToReceive = async (req, res, next) => {
         if (Item) {
             for (const line of po.lineItems) {
                 if (line.itemId) {
+                    const qty = Number(line.quantity || 0);
                     await Item.findByIdAndUpdate(line.itemId, {
-                        $inc: { stockOnHand: line.quantity }
+                        $inc: { stockOnHand: qty, stock: qty, currentStock: qty, stockQuantity: qty }
                     });
                 }
             }
@@ -257,17 +315,18 @@ const convertToReceive = async (req, res, next) => {
                 poNumber: po.orderNumber || po.poNumber || `PO-${String(po._id).slice(-4)}`,
                 purchaseOrderId: po._id,
                 vendor: po.vendorId || po.vendor,
-                vendorName: po.vendorName || po.vendor || 'Supplier',
-                warehouse: po.warehouse || 'Spinny Central Fulfillment Hub',
-                warehouseName: po.warehouseName || po.warehouse || 'Spinny Central Fulfillment Hub',
+                vendorName: po.vendorName || (typeof po.vendor === 'string' ? po.vendor : 'Supplier'),
+                warehouse: po.warehouse || 'Primary Warehouse',
+                warehouseName: po.warehouseName || (typeof po.warehouse === 'string' ? po.warehouse : 'Primary Warehouse'),
                 receivedQty: totalQty || 1,
                 qcStatus: 'QC Passed',
                 status: 'Received',
+                stockApplied: true,
                 date: new Date().toISOString().split('T')[0],
                 receiveDate: new Date(),
                 items: (po.lineItems || []).map((l) => ({
-                    sku: l.sku || 'SKU-001',
-                    name: l.itemName || l.item || l.description || 'Component',
+                    sku: l.sku || '',
+                    name: l.itemName || l.item || l.description || 'Item',
                     ordered: Number(l.quantity) || 1,
                     received: Number(l.quantity) || 1,
                     accepted: Number(l.quantity) || 1,

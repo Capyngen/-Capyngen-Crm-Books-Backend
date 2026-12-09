@@ -7,17 +7,20 @@ exports.reimburseClaim = exports.financeApproveClaim = exports.managerApproveCla
 const EmployeeExpenseClaim_1 = __importDefault(require("../models/EmployeeExpenseClaim"));
 const Employee_1 = __importDefault(require("../models/Employee"));
 const PostingEngine_1 = require("../services/PostingEngine");
+const tenantFilter_1 = require("../../../core/utils/tenantFilter");
+const HrmsSyncService_1 = require("../services/HrmsSyncService");
 const createClaim = async (req, res) => {
     try {
-        const orgId = req.org?._id || req.body.orgId || req.body.companyId || 'SYSTEM';
+        const orgId = (0, tenantFilter_1.resolveStrictOrgId)(req);
+        if (!orgId) {
+            return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+        }
         const { employeeId, title, items, advanceAdjusted, reimbursementMethod, notes } = req.body;
-        const emp = await Employee_1.default.findById(employeeId);
+        const emp = await Employee_1.default.findOne((0, tenantFilter_1.scopedIdFilter)(String(employeeId), orgId));
         if (!emp) {
             return res.status(404).json({ success: false, message: 'Employee not found' });
         }
-        const count = await EmployeeExpenseClaim_1.default.countDocuments({
-            $or: [{ orgId }, { companyId: orgId }]
-        });
+        const count = await EmployeeExpenseClaim_1.default.countDocuments((0, tenantFilter_1.buildTenantFilter)(orgId));
         const claimNumber = `EXP-CLM-${new Date().getFullYear()}-${String(count + 1).padStart(4, '0')}`;
         const parsedItems = Array.isArray(items) ? items : [];
         const totalAmount = parsedItems.reduce((sum, it) => sum + Number(it.amount || 0), 0);
@@ -61,19 +64,26 @@ const createClaim = async (req, res) => {
 exports.createClaim = createClaim;
 const getClaims = async (req, res) => {
     try {
-        const orgId = req.org?._id || req.query.orgId || req.query.companyId;
-        const query = {};
-        if (orgId) {
-            query.$or = [{ orgId }, { companyId: orgId }];
+        const orgId = (0, tenantFilter_1.resolveStrictOrgId)(req);
+        if (!orgId) {
+            return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
         }
+        const andConditions = [(0, tenantFilter_1.buildTenantFilter)(orgId)];
         if (req.query.employeeId) {
-            query.employeeId = req.query.employeeId;
+            andConditions.push({ employeeId: req.query.employeeId });
         }
         if (req.query.status) {
-            query.status = req.query.status;
+            andConditions.push({ status: req.query.status });
         }
-        const claims = await EmployeeExpenseClaim_1.default.find(query).sort({ createdAt: -1 });
-        res.json({ success: true, data: claims, count: claims.length });
+        const [nativeClaims, hrmsClaims] = await Promise.all([
+            EmployeeExpenseClaim_1.default.find({ $and: andConditions }).sort({ createdAt: -1 }).lean(),
+            HrmsSyncService_1.HrmsSyncService.getHrmsExpenseClaims(orgId, {
+                employeeId: req.query.employeeId ? String(req.query.employeeId) : undefined,
+                status: req.query.status ? String(req.query.status) : undefined,
+            })
+        ]);
+        const merged = [...nativeClaims, ...hrmsClaims].sort((a, b) => new Date(b.createdAt || b.expenseDate).getTime() - new Date(a.createdAt || a.expenseDate).getTime());
+        res.json({ success: true, data: merged, count: merged.length });
     }
     catch (error) {
         res.status(500).json({ success: false, message: error.message || 'Server Error' });
@@ -82,7 +92,7 @@ const getClaims = async (req, res) => {
 exports.getClaims = getClaims;
 const getClaimById = async (req, res) => {
     try {
-        const claim = await EmployeeExpenseClaim_1.default.findById(req.params.id);
+        const claim = await EmployeeExpenseClaim_1.default.findOne((0, tenantFilter_1.scopedIdFilter)(String(req.params.id), req));
         if (!claim) {
             return res.status(404).json({ success: false, message: 'Expense claim not found' });
         }
@@ -95,7 +105,10 @@ const getClaimById = async (req, res) => {
 exports.getClaimById = getClaimById;
 const submitClaim = async (req, res) => {
     try {
-        const claim = await EmployeeExpenseClaim_1.default.findById(req.params.id);
+        const orgId = (0, tenantFilter_1.resolveStrictOrgId)(req);
+        if (!orgId)
+            return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+        const claim = await EmployeeExpenseClaim_1.default.findOne((0, tenantFilter_1.scopedIdFilter)(String(req.params.id), orgId));
         if (!claim)
             return res.status(404).json({ success: false, message: 'Claim not found' });
         claim.status = 'Submitted';
@@ -117,7 +130,10 @@ const submitClaim = async (req, res) => {
 exports.submitClaim = submitClaim;
 const managerApproveClaim = async (req, res) => {
     try {
-        const claim = await EmployeeExpenseClaim_1.default.findById(req.params.id);
+        const orgId = (0, tenantFilter_1.resolveStrictOrgId)(req);
+        if (!orgId)
+            return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+        const claim = await EmployeeExpenseClaim_1.default.findOne((0, tenantFilter_1.scopedIdFilter)(String(req.params.id), orgId));
         if (!claim)
             return res.status(404).json({ success: false, message: 'Claim not found' });
         claim.status = 'Manager_Approved';
@@ -139,7 +155,10 @@ const managerApproveClaim = async (req, res) => {
 exports.managerApproveClaim = managerApproveClaim;
 const financeApproveClaim = async (req, res) => {
     try {
-        const claim = await EmployeeExpenseClaim_1.default.findById(req.params.id);
+        const orgId = (0, tenantFilter_1.resolveStrictOrgId)(req);
+        if (!orgId)
+            return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+        const claim = await EmployeeExpenseClaim_1.default.findOne((0, tenantFilter_1.scopedIdFilter)(String(req.params.id), orgId));
         if (!claim)
             return res.status(404).json({ success: false, message: 'Claim not found' });
         claim.status = 'Finance_Approved';
@@ -173,7 +192,10 @@ const financeApproveClaim = async (req, res) => {
 exports.financeApproveClaim = financeApproveClaim;
 const reimburseClaim = async (req, res) => {
     try {
-        const claim = await EmployeeExpenseClaim_1.default.findById(req.params.id);
+        const orgId = (0, tenantFilter_1.resolveStrictOrgId)(req);
+        if (!orgId)
+            return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+        const claim = await EmployeeExpenseClaim_1.default.findOne((0, tenantFilter_1.scopedIdFilter)(String(req.params.id), orgId));
         if (!claim)
             return res.status(404).json({ success: false, message: 'Claim not found' });
         if (claim.status !== 'Finance_Approved') {

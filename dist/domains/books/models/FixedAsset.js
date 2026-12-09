@@ -38,7 +38,7 @@ const mongoose_1 = __importStar(require("mongoose"));
 const FixedAssetSchema = new mongoose_1.Schema({
     orgId: { type: String, required: true, index: true },
     assetName: { type: String, required: true },
-    assetNumber: { type: String, required: true, unique: true },
+    assetNumber: { type: String, required: true },
     categoryId: { type: mongoose_1.Schema.Types.ObjectId, ref: 'AssetCategory', required: true },
     purchaseDate: { type: Date, required: true },
     purchasePrice: { type: Number, required: true },
@@ -57,5 +57,6 @@ const FixedAssetSchema = new mongoose_1.Schema({
             journalId: { type: mongoose_1.Schema.Types.ObjectId, ref: 'Journal' }
         }]
 }, { timestamps: true });
+FixedAssetSchema.index({ orgId: 1, assetNumber: 1 }, { unique: true });
 exports.FixedAsset = mongoose_1.default.models.FixedAsset || mongoose_1.default.model('FixedAsset', FixedAssetSchema);
 exports.default = exports.FixedAsset;

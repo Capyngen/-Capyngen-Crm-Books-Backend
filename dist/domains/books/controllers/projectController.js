@@ -9,8 +9,12 @@ const TimeEntry_1 = __importDefault(require("../models/TimeEntry"));
 const Bill_1 = __importDefault(require("../../inventory/models/Bill"));
 const Expense_1 = __importDefault(require("../models/Expense"));
 const Invoice_1 = __importDefault(require("../../billing/models/Invoice"));
+const tenantFilter_1 = require("../../../core/utils/tenantFilter");
 const getOrgId = (req) => {
-    return String(req.org?._id || req.headers?.['x-org-id'] || 'default-org');
+    const orgId = (0, tenantFilter_1.resolveStrictOrgId)(req);
+    if (!orgId)
+        throw Object.assign(new Error('Unauthorized: Organization context is required'), { statusCode: 401 });
+    return orgId;
 };
 const getProjects = async (req, res) => {
     try {

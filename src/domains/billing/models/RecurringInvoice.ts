@@ -33,11 +33,13 @@ export interface IRecurringInvoice extends Document {
   notes?: string;
   terms?: string;
   createdBy: string;
-  source?: 'books' | 'billing' | 'inventory' | 'pos' | 'system';
+  source?: 'books' | 'billing' | 'inventory' | 'pos' | 'crm' | 'system';
+  crmClientId?: string;
+  crmDealId?: string;
 }
 
 const RecurringInvoiceItemSchema = new Schema({
-  item: { type: Schema.Types.ObjectId, ref: 'Product', required: true },
+  item: { type: Schema.Types.ObjectId, ref: 'Product', required: false },
   description: { type: String },
   quantity: { type: Number, required: true, default: 1 },
   rate: { type: Number, required: true, default: 0 },
@@ -80,7 +82,9 @@ const RecurringInvoiceSchema = new Schema<IRecurringInvoice>({
   notes: { type: String },
   terms: { type: String },
   createdBy: { type: String, default: 'system' },
-  source: { type: String, enum: ['books', 'billing', 'inventory', 'pos', 'system'], default: 'billing', index: true }
+  source: { type: String, enum: ['books', 'billing', 'inventory', 'pos', 'crm', 'system'], default: 'billing', index: true },
+  crmClientId: { type: String, index: true },
+  crmDealId: { type: String, index: true }
 }, { timestamps: true, strict: false });
 
 const RecurringInvoiceModel = mongoose.models.RecurringInvoice || mongoose.model<IRecurringInvoice>('RecurringInvoice', RecurringInvoiceSchema, 'recurringinvoices');

@@ -84,3 +84,19 @@ const LifecycleEventSchema = new Schema({
 
 export const LifecycleEvent = mongoose.models.LifecycleEvent || mongoose.model<ILifecycleEvent>('LifecycleEvent', LifecycleEventSchema);
 
+export interface ICrmIntegrationConfig extends Document {
+    orgId: string;
+    crmSigningSecret: string;
+    enabled: boolean;
+    createdAt: Date;
+    updatedAt: Date;
+}
+
+const CrmIntegrationConfigSchema = new Schema({
+    orgId: { type: String, required: true, unique: true, index: true },
+    crmSigningSecret: { type: String, required: true },
+    enabled: { type: Boolean, default: true }
+}, { timestamps: true });
+
+export const CrmIntegrationConfig = mongoose.models.CrmIntegrationConfig || mongoose.model<ICrmIntegrationConfig>('CrmIntegrationConfig', CrmIntegrationConfigSchema);
+

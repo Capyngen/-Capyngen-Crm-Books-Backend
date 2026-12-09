@@ -33,7 +33,7 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.LifecycleEvent = exports.WebhookDeliveryLog = exports.WebhookSubscription = void 0;
+exports.CrmIntegrationConfig = exports.LifecycleEvent = exports.WebhookDeliveryLog = exports.WebhookSubscription = void 0;
 const mongoose_1 = __importStar(require("mongoose"));
 const WebhookSubscriptionSchema = new mongoose_1.Schema({
     orgId: { type: String, required: true, index: true },
@@ -72,3 +72,9 @@ const LifecycleEventSchema = new mongoose_1.Schema({
     subscribersNotified: { type: Number, default: 0 }
 }, { timestamps: true });
 exports.LifecycleEvent = mongoose_1.default.models.LifecycleEvent || mongoose_1.default.model('LifecycleEvent', LifecycleEventSchema);
+const CrmIntegrationConfigSchema = new mongoose_1.Schema({
+    orgId: { type: String, required: true, unique: true, index: true },
+    crmSigningSecret: { type: String, required: true },
+    enabled: { type: Boolean, default: true }
+}, { timestamps: true });
+exports.CrmIntegrationConfig = mongoose_1.default.models.CrmIntegrationConfig || mongoose_1.default.model('CrmIntegrationConfig', CrmIntegrationConfigSchema);

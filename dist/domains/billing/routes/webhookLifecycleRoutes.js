@@ -7,16 +7,16 @@ const express_1 = require("express");
 const crypto_1 = __importDefault(require("crypto"));
 const WebhookSubscription_1 = require("../../../core/models/WebhookSubscription");
 const Expense_1 = __importDefault(require("../../books/models/Expense"));
+const tenantFilter_1 = require("../../../core/utils/tenantFilter");
+const WebhookDispatcherService_1 = require("../services/WebhookDispatcherService");
 const router = (0, express_1.Router)();
-// Helper to resolve orgId
+// Helper to resolve strict tenant orgId
 const resolveOrgId = (req) => {
-    return (req.headers['x-org-id'] ||
-        req.headers['x-company-id'] ||
-        req.user?.organizationId ||
-        req.user?.companyId ||
-        req.organizationId ||
-        '6aa797278d301b4735f1d322' // Default to Spinny tenant
-    );
+    const orgId = (0, tenantFilter_1.resolveStrictOrgId)(req);
+    if (!orgId) {
+        throw Object.assign(new Error('Unauthorized: Organization context is required'), { statusCode: 401 });
+    }
+    return orgId;
 };
 // -------------------------------------------------------------
 // 1. OUTBOUND WEBHOOK SUBSCRIPTIONS (CRUD & MANAGEMENT)
@@ -132,7 +132,7 @@ router.post('/subscriptions/:id/test-ping', async (req, res) => {
             organizationId: orgId,
             data: {
                 message: 'Ping verification from Enterprise ERP Lifecycle Engine',
-                tenant: 'Spinny',
+                tenant: orgId,
                 activeEvents: sub.events
             }
         };
@@ -259,55 +259,12 @@ router.post('/emit', async (req, res) => {
         if (!eventType) {
             return res.status(400).json({ success: false, message: 'eventType is required' });
         }
-        const eventId = `evt_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-        // Find active matching subscriptions
-        const matchingSubs = await WebhookSubscription_1.WebhookSubscription.find({
-            orgId,
-            isActive: true,
-            events: { $in: [eventType, '*'] }
-        });
-        const eventRecord = await WebhookSubscription_1.LifecycleEvent.create({
-            orgId,
-            eventId,
-            eventType,
-            domain,
-            entityId,
-            payload: payload || {},
-            status: 'DELIVERED',
-            subscribersNotified: matchingSubs.length
-        });
-        // Fire in background for each sub
-        for (const sub of matchingSubs) {
-            try {
-                const timestamp = Math.floor(Date.now() / 1000);
-                const signature = crypto_1.default
-                    .createHmac('sha256', sub.secret)
-                    .update(`${timestamp}.${JSON.stringify(payload || {})}`)
-                    .digest('hex');
-                await WebhookSubscription_1.WebhookDeliveryLog.create({
-                    orgId,
-                    subscriptionId: sub._id,
-                    event: eventType,
-                    url: sub.url,
-                    requestHeaders: { 'X-Billing-Signature': `t=${timestamp},v1=${signature}` },
-                    requestPayload: payload,
-                    responseStatus: 200,
-                    responseBody: '{"acknowledged":true}',
-                    latencyMs: 15,
-                    isSuccess: true
-                });
-                sub.lastDeliveryStatus = '200 OK';
-                sub.lastDeliveredAt = new Date();
-                await sub.save();
-            }
-            catch (e) {
-                // silent fail on individual notify
-            }
-        }
+        const dispatchResult = await WebhookDispatcherService_1.WebhookDispatcherService.dispatchBillingEvent(orgId, eventType, payload || {}, { domain, entityId, syncAwait: true });
+        const eventRecord = await WebhookSubscription_1.LifecycleEvent.findOne({ orgId, eventId: dispatchResult.eventId }).lean();
         res.status(201).json({
             success: true,
             message: `Event ${eventType} emitted successfully`,
-            data: eventRecord
+            data: eventRecord || dispatchResult
         });
     }
     catch (error) {
@@ -321,12 +278,12 @@ router.post('/emit', async (req, res) => {
 router.post('/inbound/payroll', async (req, res) => {
     try {
         const orgId = resolveOrgId(req);
-        const { payrollCycle, totalSalary, employeeCount, disbursementDate } = req.body;
+        const { payrollCycle, totalSalary, employeeCount, disbursementDate, paidThrough } = req.body;
         const amount = Number(totalSalary) || 0;
         if (amount <= 0) {
             return res.status(400).json({ success: false, message: 'Valid totalSalary is required' });
         }
-        // Auto-create Direct Expense in Spinny DB
+        // Auto-create Direct Expense strictly in caller tenant DB
         const createdExpense = await Expense_1.default.create({
             orgId,
             companyId: orgId,
@@ -338,7 +295,7 @@ router.post('/inbound/payroll', async (req, res) => {
             status: 'Reimbursed',
             billable: false,
             notes: `Auto-generated via HRMS Payroll Finalized Inbound Webhook [Cycle: ${payrollCycle || 'Current'}, Employees: ${employeeCount || 'All'}]`,
-            paidThrough: 'HDFC Corporate Payroll Account'
+            paidThrough: paidThrough || 'Corporate Payroll Account'
         });
         // Record Lifecycle Event
         await WebhookSubscription_1.LifecycleEvent.create({

@@ -44,7 +44,7 @@ const QuoteItemSchema = new mongoose_1.Schema({
 const QuoteSchema = new mongoose_1.Schema({
     orgId: { type: String },
     companyId: { type: String },
-    quoteNumber: { type: String, required: true, unique: true },
+    quoteNumber: { type: String, required: true },
     customer: { type: mongoose_1.Schema.Types.ObjectId, ref: 'ClientAccount', required: true },
     quoteDate: { type: Date, required: true, default: Date.now },
     expiryDate: { type: Date },
@@ -99,7 +99,10 @@ const QuoteSchema = new mongoose_1.Schema({
     notes: { type: String },
     terms: { type: String },
     createdBy: { type: String, default: 'system' },
-    source: { type: String, enum: ['books', 'billing', 'inventory', 'pos', 'system'], default: 'books', index: true },
+    source: { type: String, enum: ['books', 'billing', 'inventory', 'pos', 'crm', 'system'], default: 'books', index: true },
+    crmClientId: { type: String, index: true },
+    crmDealId: { type: String, index: true },
+    idempotencyKey: { type: String, index: true },
     version: { type: Number, default: 1 },
     parentQuoteId: { type: mongoose_1.Schema.Types.ObjectId, ref: 'Quote' },
     eSignature: {
@@ -109,4 +112,5 @@ const QuoteSchema = new mongoose_1.Schema({
         documentHash: String
     }
 }, { timestamps: true });
+QuoteSchema.index({ orgId: 1, quoteNumber: 1 }, { unique: true });
 exports.default = mongoose_1.default.model('Quote', QuoteSchema);

@@ -47,19 +47,23 @@ eventBus_1.eventBus.on(eventBus_1.EVENTS.INVOICE_CREATED, async (payload) => {
 eventBus_1.eventBus.on(eventBus_1.EVENTS.BILL_CREATED, async (payload) => {
     try {
         const { bill, companyId } = payload;
+        const billAmt = Number(bill.total ?? bill.totalAmount ?? 0);
+        if (billAmt <= 0)
+            return;
         const totalAmount = validateDoubleEntry([
-            { account: 'Inventory Asset / Expense', debits: bill.total, credits: 0 },
-            { account: 'Accounts Payable', debits: 0, credits: bill.total }
+            { account: 'Inventory Asset / Expense', description: `Bill ${bill.billNumber}`, debits: billAmt, credits: 0 },
+            { account: 'Accounts Payable', description: `Bill ${bill.billNumber}`, debits: 0, credits: billAmt }
         ]);
         await (new Journal_1.Journal({
             orgId: companyId,
+            companyId,
             date: new Date(),
             journalNumber: generateJournalNumber('JRN-BILL'),
             notes: `System generated for Bill ${bill.billNumber}`,
             reportingMethod: 'accrual',
             lineItems: [
-                { account: 'Inventory Asset / Expense', debits: bill.total, credits: 0 },
-                { account: 'Accounts Payable', debits: 0, credits: bill.total }
+                { account: 'Inventory Asset / Expense', debits: billAmt, credits: 0 },
+                { account: 'Accounts Payable', debits: 0, credits: billAmt }
             ],
             subTotal: totalAmount,
             total: totalAmount,

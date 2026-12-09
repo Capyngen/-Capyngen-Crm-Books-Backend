@@ -4,70 +4,87 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.CustomerPortalService = void 0;
+const mongoose_1 = __importDefault(require("mongoose"));
+const jsonwebtoken_1 = __importDefault(require("jsonwebtoken"));
 const Invoice_1 = __importDefault(require("../models/Invoice"));
 const PaymentReceived_1 = __importDefault(require("../models/PaymentReceived"));
 const Customer_1 = __importDefault(require("../models/Customer"));
+const hrmsAuth_1 = require("../../../core/middlewares/hrmsAuth");
+const tenantFilter_1 = require("../../../core/utils/tenantFilter");
 class CustomerPortalService {
     /**
-     * Authenticate a customer for the portal via a secure one-time link or credentials.
-     * In a robust system, this returns a JWT signed specifically with "portal" scope.
+     * Generate a cryptographically signed customer portal URL scoped to customerId + orgId.
      */
-    static async generateSecurePortalLink(customerId) {
-        const customer = await Customer_1.default.findById(customerId);
+    static async generateSecurePortalLink(customerId, tenantFilter = {}, baseOrigin) {
+        const query = Object.keys(tenantFilter).length > 0 ? { _id: customerId, ...tenantFilter } : { _id: customerId };
+        let customer = await Customer_1.default.findOne(query).lean().catch(() => null);
+        if (!customer && mongoose_1.default.isValidObjectId(customerId)) {
+            const objId = new mongoose_1.default.Types.ObjectId(customerId);
+            const colQuery = Object.keys(tenantFilter).length > 0 ? { _id: objId, ...tenantFilter } : { _id: objId };
+            customer =
+                (await mongoose_1.default.connection.collection('customers').findOne(colQuery)) ||
+                    (await mongoose_1.default.connection.collection('clientaccounts').findOne(colQuery));
+        }
         if (!customer)
             throw new Error('Customer not found');
-        // Note: For Phase 4, we simulate generating a signed secure token URL
-        const mockSecureToken = Buffer.from(`${customerId}:${Date.now()}`).toString('base64');
-        return `https://your-erp-domain.com/portal/pay?token=${mockSecureToken}`;
+        const orgId = (customer.orgId || customer.companyId || '').toString();
+        const portalToken = jsonwebtoken_1.default.sign({
+            scope: 'customer_portal',
+            customerId: customer._id.toString(),
+            orgId,
+        }, (0, hrmsAuth_1.getJwtSecret)(), { expiresIn: '7d' });
+        const origin = (baseOrigin || process.env.FRONTEND_URL || '').replace(/\/+$/, '');
+        return `${origin}/portal/pay?token=${portalToken}`;
     }
     /**
-     * Get Statement of Account (SOA) for a specific customer.
-     * Generates a read-only ledger of invoices vs payments for a date range.
+     * Get Statement of Account (SOA) for a specific customer strictly scoped by orgId.
      */
-    static async getStatementOfAccount(customerId, startDate, endDate) {
-        // Fetch Invoices in date range
+    static async getStatementOfAccount(customerId, startDate, endDate, orgId) {
+        const tenantScope = orgId ? (0, tenantFilter_1.buildTenantFilter)(orgId) : {};
+        const dateFilter = !isNaN(startDate.getTime()) && !isNaN(endDate.getTime())
+            ? { $gte: startDate, $lte: endDate }
+            : undefined;
         const invoices = await Invoice_1.default.find({
             customer: customerId,
-            invoiceDate: { $gte: startDate, $lte: endDate },
-            status: { $ne: 'Draft' }
-        }).sort({ invoiceDate: 1 }).select('invoiceNumber invoiceDate total balanceDue status invoiceType');
-        // Fetch Payments in date range
+            ...(dateFilter ? { invoiceDate: dateFilter } : {}),
+            status: { $ne: 'Draft' },
+            ...tenantScope,
+        })
+            .sort({ invoiceDate: 1 })
+            .select('invoiceNumber invoiceDate total balanceDue status invoiceType');
         const payments = await PaymentReceived_1.default.find({
             customer: customerId,
-            paymentDate: { $gte: startDate, $lte: endDate }
-        }).sort({ paymentDate: 1 }).select('paymentNumber paymentDate amount unusedAmount paymentMode');
-        // Combine into a chronological ledger
+            ...(dateFilter ? { paymentDate: dateFilter } : {}),
+            ...tenantScope,
+        })
+            .sort({ paymentDate: 1 })
+            .select('paymentNumber paymentDate amount unusedAmount paymentMode');
         const ledger = [];
-        let runningBalance = 0; // In a real SOA, we'd calculate Opening Balance before startDate
-        invoices.forEach(inv => {
-            runningBalance += inv.total;
+        invoices.forEach((inv) => {
             ledger.push({
                 date: inv.invoiceDate,
                 type: 'Invoice',
                 reference: inv.invoiceNumber,
                 debit: inv.total,
                 credit: 0,
-                balance: runningBalance,
-                status: inv.status
+                balance: 0,
+                status: inv.status,
             });
         });
-        payments.forEach(pay => {
-            runningBalance -= pay.amount;
+        payments.forEach((pay) => {
             ledger.push({
                 date: pay.paymentDate,
                 type: 'Payment',
                 reference: pay.paymentNumber,
                 debit: 0,
                 credit: pay.amount,
-                balance: runningBalance,
-                status: 'Closed'
+                balance: 0,
+                status: 'Closed',
             });
         });
-        // Sort the combined ledger chronologically
         ledger.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
-        // Recalculate running balance correctly after sorting
         let finalRunningBalance = 0;
-        ledger.forEach(entry => {
+        ledger.forEach((entry) => {
             finalRunningBalance += entry.debit;
             finalRunningBalance -= entry.credit;
             entry.balance = finalRunningBalance;
@@ -75,18 +92,22 @@ class CustomerPortalService {
         return {
             openingBalance: 0,
             closingBalance: finalRunningBalance,
-            ledger
+            ledger,
         };
     }
     /**
-     * Get a list of open invoices for the customer portal to pay.
+     * Get open invoices for the customer portal strictly scoped by orgId.
      */
-    static async getOpenInvoices(customerId) {
+    static async getOpenInvoices(customerId, orgId) {
+        const tenantScope = orgId ? (0, tenantFilter_1.buildTenantFilter)(orgId) : {};
         return await Invoice_1.default.find({
             customer: customerId,
-            status: { $in: ['Sent', 'Viewed', 'PartiallyPaid', 'Overdue'] },
-            balanceDue: { $gt: 0 }
-        }).select('invoiceNumber invoiceDate dueDate total balanceDue status notes').sort({ invoiceDate: 1 });
+            status: { $in: ['Open', 'Sent', 'Viewed', 'PartiallyPaid', 'Overdue'] },
+            balanceDue: { $gt: 0 },
+            ...tenantScope,
+        })
+            .select('invoiceNumber invoiceDate dueDate total balanceDue status notes')
+            .sort({ invoiceDate: 1 });
     }
 }
 exports.CustomerPortalService = CustomerPortalService;

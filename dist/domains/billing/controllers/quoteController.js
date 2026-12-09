@@ -10,6 +10,8 @@ const Invoice_1 = __importDefault(require("../models/Invoice"));
 const Item_1 = __importDefault(require("../../inventory/models/Item"));
 const PostingEngine_1 = require("../../books/services/PostingEngine");
 const ApprovalWorkflowService_1 = require("../../../core/services/ApprovalWorkflowService");
+const tenantFilter_1 = require("../../../core/utils/tenantFilter");
+const WebhookDispatcherService_1 = require("../services/WebhookDispatcherService");
 const createQuote = async (req, res, next) => {
     try {
         const { orgId, user, userId, userRole, roleId } = await ApprovalWorkflowService_1.ApprovalWorkflowService.resolveUserContext(req);
@@ -76,7 +78,6 @@ const createQuote = async (req, res, next) => {
     }
 };
 exports.createQuote = createQuote;
-const tenantFilter_1 = require("../../../core/utils/tenantFilter");
 const getQuotes = async (req, res, next) => {
     try {
         const tenantFilter = (0, tenantFilter_1.buildTenantFilter)(req);
@@ -115,11 +116,25 @@ const updateQuote = async (req, res, next) => {
         const filter = Object.keys(tenantFilter).length > 0
             ? { _id: req.params.id, ...tenantFilter }
             : { _id: req.params.id };
+        const prevQuote = await Quote_1.default.findOne(filter).lean();
         const quote = await Quote_1.default.findOneAndUpdate(filter, req.body, { new: true })
             .populate('customer')
             .populate('items.item');
         if (!quote)
             return res.status(404).json({ success: false, message: 'Quote not found' });
+        const quoteOrgId = quote.orgId?.toString() || quote.companyId?.toString();
+        if (quoteOrgId && prevQuote?.status !== 'Accepted' && quote.status === 'Accepted') {
+            WebhookDispatcherService_1.WebhookDispatcherService.dispatchBillingEvent(quoteOrgId, 'quote.accepted', {
+                crmClientId: quote.crmClientId,
+                crmDealId: quote.crmDealId,
+                customerId: quote.customer?._id?.toString() || quote.customer?.toString(),
+                quoteNumber: quote.quoteNumber,
+                number: quote.quoteNumber,
+                total: quote.total,
+                currency: quote.currency || 'INR',
+                status: 'Accepted'
+            }, { domain: 'billing', entityId: quote._id.toString() }).catch(() => { });
+        }
         res.status(200).json({ success: true, data: quote });
     }
     catch (error) {
@@ -146,7 +161,9 @@ exports.deleteQuote = deleteQuote;
 const convertToSalesOrder = async (req, res, next) => {
     try {
         const { orgId, user, userId } = await ApprovalWorkflowService_1.ApprovalWorkflowService.resolveUserContext(req);
-        const quote = await Quote_1.default.findById(req.params.id);
+        if (!orgId)
+            return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+        const quote = await Quote_1.default.findOne((0, tenantFilter_1.scopedIdFilter)(String(req.params.id), orgId));
         if (!quote)
             return res.status(404).json({ success: false, message: 'Quote not found' });
         let nextNum = (await SalesOrder_1.default.countDocuments({ $or: [{ orgId }, { companyId: orgId }] })) + 1;
@@ -180,17 +197,32 @@ const convertToSalesOrder = async (req, res, next) => {
             terms: quote.terms,
             status: 'Confirmed',
             approvalStatus: 'Approved',
+            crmClientId: quote.crmClientId,
+            crmDealId: quote.crmDealId,
+            source: quote.crmDealId ? 'crm' : (quote.source || 'direct'),
             createdBy: userId
         });
+        const wasAccepted = quote.status === 'Accepted';
         quote.status = 'Accepted';
         quote.salesOrderId = so._id;
         await quote.save();
-        // Increment committed stock
+        if (!wasAccepted) {
+            WebhookDispatcherService_1.WebhookDispatcherService.dispatchBillingEvent(orgId, 'quote.accepted', {
+                crmClientId: quote.crmClientId,
+                crmDealId: quote.crmDealId,
+                customerId: quote.customer?.toString(),
+                quoteNumber: quote.quoteNumber,
+                number: quote.quoteNumber,
+                total: quote.total,
+                currency: quote.currency || 'INR',
+                status: 'Accepted'
+            }, { domain: 'billing', entityId: quote._id.toString() }).catch(() => { });
+        }
+        // Increment committed stock (tenant scoped)
+        const itemTenantFilter = (0, tenantFilter_1.buildTenantFilter)(orgId);
         for (const line of soItems) {
             if (line.item) {
-                await Item_1.default.findByIdAndUpdate(line.item, {
-                    $inc: { committedStock: Number(line.quantity || 0) }
-                });
+                await Item_1.default.findOneAndUpdate({ _id: line.item, ...itemTenantFilter }, { $inc: { committedStock: Number(line.quantity || 0) } });
             }
         }
         const populated = await SalesOrder_1.default.findById(so._id).populate('customer').populate('items.item');
@@ -204,7 +236,9 @@ exports.convertToSalesOrder = convertToSalesOrder;
 const convertToInvoice = async (req, res, next) => {
     try {
         const { orgId, user, userId } = await ApprovalWorkflowService_1.ApprovalWorkflowService.resolveUserContext(req);
-        const quote = await Quote_1.default.findById(req.params.id);
+        if (!orgId)
+            return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+        const quote = await Quote_1.default.findOne((0, tenantFilter_1.scopedIdFilter)(String(req.params.id), orgId));
         if (!quote)
             return res.status(404).json({ success: false, message: 'Quote not found' });
         let nextNum = (await Invoice_1.default.countDocuments({ $or: [{ orgId }, { companyId: orgId }] })) + 1;
@@ -240,11 +274,24 @@ const convertToInvoice = async (req, res, next) => {
             status: 'Open',
             approvalStatus: 'Approved',
             postingStatus: 'Posted',
+            crmClientId: quote.crmClientId,
+            crmDealId: quote.crmDealId,
+            source: quote.crmDealId ? 'crm' : (quote.source || 'direct'),
             createdBy: userId
         });
         quote.status = 'Invoiced';
         quote.invoiceId = invoice._id;
         await quote.save();
+        WebhookDispatcherService_1.WebhookDispatcherService.dispatchBillingEvent(orgId, 'invoice.created', {
+            crmClientId: invoice.crmClientId || quote.crmClientId,
+            crmDealId: invoice.crmDealId || quote.crmDealId,
+            customerId: invoice.customer?.toString(),
+            invoiceNumber: invoice.invoiceNumber,
+            number: invoice.invoiceNumber,
+            total: invoice.total,
+            currency: invoice.currency || 'INR',
+            status: invoice.status
+        }, { domain: 'billing', entityId: invoice._id.toString() }).catch(() => { });
         // GL Posting
         await PostingEngine_1.PostingEngine.handleEvent('INVOICE_APPROVED', {
             invoiceId: invoice._id.toString(),

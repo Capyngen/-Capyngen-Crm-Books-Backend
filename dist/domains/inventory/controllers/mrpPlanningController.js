@@ -2,9 +2,12 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.executeMRPOrders = exports.getMRPPlan = void 0;
 const MrpPlanningService_1 = require("../services/MrpPlanningService");
-const context_1 = require("../../../context");
+const tenantFilter_1 = require("../../../core/utils/tenantFilter");
 const getOrgId = (req) => {
-    return String(req.org?._id || req.headers?.['x-org-id'] || context_1.requestContext.getStore()?.orgId || 'default-org');
+    const orgId = (0, tenantFilter_1.resolveStrictOrgId)(req);
+    if (!orgId)
+        throw Object.assign(new Error('Unauthorized: Organization context is required'), { statusCode: 401 });
+    return orgId;
 };
 const getMRPPlan = async (req, res) => {
     try {

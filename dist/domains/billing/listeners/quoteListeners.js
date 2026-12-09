@@ -6,11 +6,26 @@ Object.defineProperty(exports, "__esModule", { value: true });
 const eventBus_1 = require("../../../core/events/eventBus");
 const Quote_1 = __importDefault(require("../models/Quote"));
 const mongoose_1 = __importDefault(require("mongoose"));
-// Listen to CRM_DEAL_WON and generate a Draft Quote
+// Listen to CRM_DEAL_WON and generate a Draft Quote (idempotent on crmDealId / idempotencyKey)
 eventBus_1.eventBus.on(eventBus_1.EVENTS.CRM_DEAL_WON, async (payload) => {
     try {
         const { dealData, companyId } = payload;
-        const { customerId, dealName, dealAmount } = dealData;
+        const { customerId, dealName, dealAmount, crmDealId, crmClientId, idempotencyKey } = dealData;
+        const dedupeConditions = [];
+        if (idempotencyKey)
+            dedupeConditions.push({ idempotencyKey });
+        if (crmDealId)
+            dedupeConditions.push({ crmDealId });
+        if (dedupeConditions.length > 0) {
+            const existing = await Quote_1.default.findOne({
+                $or: [{ orgId: companyId }, { companyId }],
+                $and: [{ $or: dedupeConditions }],
+            });
+            if (existing) {
+                payload.createdQuoteOut = existing;
+                return;
+            }
+        }
         const quoteNumber = `QT-CRM-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
         const custId = mongoose_1.default.Types.ObjectId.isValid(customerId)
             ? new mongoose_1.default.Types.ObjectId(customerId)
@@ -21,7 +36,7 @@ eventBus_1.eventBus.on(eventBus_1.EVENTS.CRM_DEAL_WON, async (payload) => {
             customer: custId,
             quoteNumber,
             quoteDate: new Date(),
-            expiryDate: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000), // 30 days
+            expiryDate: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
             referenceNumber: dealName || 'Inbound CRM Deal',
             items: [
                 {
@@ -34,9 +49,14 @@ eventBus_1.eventBus.on(eventBus_1.EVENTS.CRM_DEAL_WON, async (payload) => {
             subTotal: Number(dealAmount) || 0,
             total: Number(dealAmount) || 0,
             status: 'Draft',
-            approvalStatus: 'Draft'
+            approvalStatus: 'Draft',
+            source: 'crm',
+            ...(crmClientId ? { crmClientId: String(crmClientId) } : {}),
+            ...(crmDealId ? { crmDealId: String(crmDealId) } : {}),
+            ...(idempotencyKey ? { idempotencyKey: String(idempotencyKey) } : {}),
         });
         await quote.save();
+        payload.createdQuoteOut = quote;
         console.log(`[Integration] Successfully generated Quote ${quoteNumber} from CRM deal "${dealName}"`);
     }
     catch (error) {

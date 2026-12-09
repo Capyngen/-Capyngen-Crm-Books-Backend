@@ -9,9 +9,12 @@ const Journal_1 = require("../models/Journal");
 const ChartOfAccount_1 = require("../models/ChartOfAccount");
 const ledgerService_1 = require("../services/ledgerService");
 const mongoose_1 = __importDefault(require("mongoose"));
+const tenantFilter_1 = require("../../../core/utils/tenantFilter");
 const getOrgId = (req) => {
-    const orgIdRaw = req.org?._id || req.headers?.['x-org-id'];
-    return orgIdRaw ? String(orgIdRaw) : 'default-org';
+    const orgId = (0, tenantFilter_1.resolveStrictOrgId)(req);
+    if (!orgId)
+        throw Object.assign(new Error('Unauthorized: Organization context is required'), { statusCode: 401 });
+    return orgId;
 };
 const getTransactions = async (req, res) => {
     try {

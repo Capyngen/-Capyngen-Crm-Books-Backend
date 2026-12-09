@@ -15,8 +15,11 @@ const express_rate_limit_1 = __importDefault(require("express-rate-limit"));
 const db_1 = require("./core/db");
 const mongoose_1 = __importDefault(require("mongoose"));
 const jsonwebtoken_1 = __importDefault(require("jsonwebtoken"));
+const bcryptjs_1 = __importDefault(require("bcryptjs"));
 const errorHandler_1 = require("./core/middlewares/errorHandler");
 const apiContract_1 = require("./core/middlewares/apiContract");
+const PlanQuotaService_1 = require("./core/services/PlanQuotaService");
+const planQuotaMiddleware_1 = require("./core/middlewares/planQuotaMiddleware");
 const orgRoutes_1 = __importDefault(require("./domains/core/routes/orgRoutes"));
 const rbacRoutes_1 = __importDefault(require("./domains/core/routes/rbacRoutes"));
 const approvalRoutes_1 = __importDefault(require("./domains/core/routes/approvalRoutes"));
@@ -130,7 +133,12 @@ app.use((0, cors_1.default)({
         'Origin',
         'Cache-Control',
         'Pragma',
-        'Expires'
+        'Expires',
+        'X-CRM-Event',
+        'X-CRM-Org',
+        'X-CRM-Timestamp',
+        'X-CRM-Signature',
+        'Idempotency-Key'
     ],
     exposedHeaders: ['Set-Cookie'],
     optionsSuccessStatus: 200
@@ -230,9 +238,28 @@ app.post('/api/v1/employees/login', express_1.default.json(), async (req, res) =
         if (token) {
             data.token = token;
         }
+        // Normalize response structure for proxy callers while keeping original payload intact
+        const proxyEmployee = data?.user || (data?.data?.email ? data.data : data?.data?.user);
+        if (proxyEmployee && !data.user) {
+            const pCompId = (proxyEmployee.companyId || proxyEmployee.company?._id || proxyEmployee.company?.id || targetSubdomainTenant?._id || '').toString();
+            let compObj = proxyEmployee.company;
+            if (!compObj && pCompId && mongoose_1.default.isValidObjectId(pCompId)) {
+                const cp = await mongoose_1.default.connection.collection('companyprofiles').findOne({ _id: new mongoose_1.default.Types.ObjectId(pCompId) }).catch(() => null);
+                if (cp) {
+                    compObj = { _id: pCompId, id: pCompId, name: cp.companyName, companyName: cp.companyName, subdomain: cp.subdomain, currency: cp.currency || 'INR' };
+                }
+            }
+            data.user = {
+                ...proxyEmployee,
+                orgId: pCompId || proxyEmployee.orgId,
+                companyId: pCompId || proxyEmployee.companyId,
+                ...(compObj ? { company: compObj } : {}),
+            };
+        }
         // Multi-tenant Subdomain Isolation Enforcement (Proxy mode)
-        if (targetSubdomainTenant && data?.user) {
-            const userCompId = (data.user.companyId || data.user.company?._id || data.user.company?.id || '').toString();
+        if (targetSubdomainTenant && (data?.user || proxyEmployee)) {
+            const actor = data.user || proxyEmployee;
+            const userCompId = (actor.companyId || actor.company?._id || actor.company?.id || '').toString();
             if (userCompId && userCompId !== targetSubdomainTenant._id.toString()) {
                 return res.status(403).json({
                     success: false,
@@ -243,32 +270,37 @@ app.post('/api/v1/employees/login', express_1.default.json(), async (req, res) =
         res.status(response.status).json(data);
     }
     catch (err) {
-        // Standalone mode: Seamlessly authenticating via direct local DB
-        console.log('[Auth] Standalone mode: Authenticating directly via local DB for:', req.body.email || req.body.emailOrMobile);
+        // Standalone DB fallback (requires password verification; never logs in passwordlessly)
         try {
             const rawEmail = (req.body.email || req.body.emailOrMobile || '').toLowerCase().trim();
-            if (!rawEmail) {
-                return res.status(400).json({ success: false, message: 'Email or Mobile is required' });
+            const rawPassword = typeof req.body.password === 'string' ? req.body.password : '';
+            if (!rawEmail || !rawPassword) {
+                return res.status(400).json({ success: false, message: 'Email and password are required' });
             }
             const escapedEmail = rawEmail.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-            // TIER 1: Check if this email is a registered Company Owner / Tenant Root Creator in companyprofiles (Permanent Identity SSOT)
+            // TIER 1: Check Company Owner in companyprofiles
             const company = await mongoose_1.default.connection.collection('companyprofiles').findOne({
                 email: { $regex: new RegExp(`^${escapedEmail}$`, 'i') }
             });
             let authenticatedUser = null;
             let targetCompany = null;
+            let storedHash;
             if (company) {
-                // Authenticated dynamically as Tenant Owner / Super Admin
                 targetCompany = company;
                 const companyIdStr = company._id.toString();
                 const companyName = company.companyName || 'Workspace';
+                const empRecord = await mongoose_1.default.connection.collection('employees').findOne({
+                    email: { $regex: new RegExp(`^${escapedEmail}$`, 'i') },
+                    companyId: new mongoose_1.default.Types.ObjectId(companyIdStr),
+                });
+                storedHash = empRecord?.password || company.password;
                 authenticatedUser = {
-                    _id: (company.createdBy || company._id).toString(),
-                    id: (company.createdBy || company._id).toString(),
+                    _id: (empRecord?._id || company.createdBy || company._id).toString(),
+                    id: (empRecord?._id || company.createdBy || company._id).toString(),
                     email: company.email,
-                    firstName: companyName,
-                    lastName: 'Admin',
-                    role: 'Admin',
+                    firstName: empRecord?.firstName || companyName,
+                    lastName: empRecord?.lastName || 'Admin',
+                    role: empRecord?.role || 'Admin',
                     isWorkspaceOwner: true,
                     isAdmin: true,
                     companyId: companyIdStr,
@@ -278,25 +310,13 @@ app.post('/api/v1/employees/login', express_1.default.json(), async (req, res) =
                         id: companyIdStr,
                         name: companyName,
                         companyName: companyName,
-                        subdomain: company.subdomain
+                        subdomain: company.subdomain,
+                        currency: company.currency || 'INR'
                     }
                 };
-                // Ensure an indestructible Staff/Employee representation exists in employees for downstream legacy joins
-                await mongoose_1.default.connection.collection('employees').updateOne({ email: company.email, companyId: new mongoose_1.default.Types.ObjectId(companyIdStr) }, {
-                    $set: {
-                        email: company.email,
-                        companyId: new mongoose_1.default.Types.ObjectId(companyIdStr),
-                        firstName: companyName,
-                        lastName: 'Admin',
-                        displayName: `${companyName} Administrator`,
-                        role: 'Admin',
-                        status: 'Active',
-                        employmentType: 'Full-time'
-                    }
-                }, { upsert: true });
             }
             else {
-                // TIER 2: If not company owner, check the HRMS employees roster for staff login
+                // TIER 2: Check HRMS employees roster for staff login
                 const employee = await mongoose_1.default.connection.collection('employees').findOne({
                     email: { $regex: new RegExp(`^${escapedEmail}$`, 'i') }
                 });
@@ -305,6 +325,7 @@ app.post('/api/v1/employees/login', express_1.default.json(), async (req, res) =
                     targetCompany = compId ? await mongoose_1.default.connection.collection('companyprofiles').findOne({ _id: compId }) : null;
                     const companyIdStr = (employee.companyId || '').toString();
                     const companyName = targetCompany?.companyName || 'Workspace';
+                    storedHash = employee.password;
                     authenticatedUser = {
                         _id: employee._id.toString(),
                         id: employee._id.toString(),
@@ -321,13 +342,17 @@ app.post('/api/v1/employees/login', express_1.default.json(), async (req, res) =
                             id: companyIdStr,
                             name: companyName,
                             companyName: companyName,
-                            subdomain: targetCompany?.subdomain
+                            subdomain: targetCompany?.subdomain,
+                            currency: targetCompany?.currency || 'INR'
                         }
                     };
                 }
             }
             if (!authenticatedUser || !targetCompany) {
-                return res.status(401).json({ success: false, message: 'User not found in Capyngen Ecosystem' });
+                return res.status(401).json({ success: false, message: 'Invalid email or password' });
+            }
+            if (!storedHash || !(await bcryptjs_1.default.compare(rawPassword, storedHash))) {
+                return res.status(401).json({ success: false, message: 'Invalid email or password' });
             }
             // Multi-tenant Subdomain Isolation Enforcement (Standalone DB mode)
             if (targetSubdomainTenant) {
@@ -339,7 +364,7 @@ app.post('/api/v1/employees/login', express_1.default.json(), async (req, res) =
                     });
                 }
             }
-            const secret = process.env.ACCESS_TOKEN_SECRET || 'esdjAF8ZphD/gj14SlF35Ej97NL/C5PIQphWvzKYLzsX8l2QEMs1PQAXPTsugLIO';
+            const secret = (0, hrmsAuth_1.getJwtSecret)();
             const token = jsonwebtoken_1.default.sign({
                 _id: authenticatedUser._id,
                 id: authenticatedUser.id,
@@ -350,8 +375,8 @@ app.post('/api/v1/employees/login', express_1.default.json(), async (req, res) =
                 isWorkspaceOwner: authenticatedUser.isWorkspaceOwner,
                 isAdmin: authenticatedUser.isAdmin
             }, secret, { expiresIn: '7d' });
-            res.cookie('accessToken_hrms', token, { httpOnly: true, secure: false, sameSite: 'lax' });
-            res.cookie('accessToken', token, { httpOnly: true, secure: false, sameSite: 'lax' });
+            res.cookie('accessToken_hrms', token, { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax' });
+            res.cookie('accessToken', token, { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax' });
             const userData = {
                 _id: authenticatedUser._id,
                 id: authenticatedUser.id,
@@ -361,6 +386,8 @@ app.post('/api/v1/employees/login', express_1.default.json(), async (req, res) =
                 role: authenticatedUser.role,
                 isWorkspaceOwner: authenticatedUser.isWorkspaceOwner,
                 isAdmin: authenticatedUser.isAdmin,
+                companyId: authenticatedUser.companyId,
+                orgId: authenticatedUser.orgId,
                 company: authenticatedUser.company
             };
             return res.json({
@@ -375,7 +402,7 @@ app.post('/api/v1/employees/login', express_1.default.json(), async (req, res) =
         }
         catch (dbErr) {
             console.error('[Auth Fallback Error]', dbErr);
-            return res.status(500).json({ success: false, message: 'Local Authentication Failed' });
+            return res.status(500).json({ success: false, message: 'Authentication service unavailable' });
         }
     }
 });
@@ -389,39 +416,47 @@ app.use('/api/v1/subscribe', (0, http_proxy_middleware_1.createProxyMiddleware)(
         proxyRes.headers['set-cookie'] = cookies.map((c) => c.replace(/SameSite=[a-zA-Z]+/i, '') + '; SameSite=None; Secure');
     } } }));
 app.post(['/api/v1/auth/spinny-login', '/api/v1/auth/dev-login'], express_1.default.json(), async (req, res) => {
+    if (process.env.NODE_ENV !== 'development' || process.env.ENABLE_DEV_LOGIN !== 'true') {
+        return res.status(403).json({ success: false, message: 'Dev login endpoint is disabled.' });
+    }
     try {
-        const employee = await mongoose_1.default.connection.collection('employees').findOne({ email: 'nitesht206@gmail.com' });
+        const email = String(req.body?.email || '').toLowerCase().trim();
+        if (!email) {
+            return res.status(400).json({ success: false, message: 'Email is required for development login' });
+        }
+        const employee = await mongoose_1.default.connection.collection('employees').findOne({ email });
         if (!employee)
-            return res.status(404).json({ success: false, message: 'Spinny admin employee not found' });
+            return res.status(404).json({ success: false, message: 'Employee not found' });
         const companyObjId = new mongoose_1.default.Types.ObjectId(employee.companyId);
         const company = await mongoose_1.default.connection.collection('companyprofiles').findOne({ _id: companyObjId });
-        const companyName = company?.companyName || 'Spinny';
-        const secret = process.env.ACCESS_TOKEN_SECRET || 'esdjAF8ZphD/gj14SlF35Ej97NL/C5PIQphWvzKYLzsX8l2QEMs1PQAXPTsugLIO';
-        const token = jsonwebtoken_1.default.sign({ _id: employee._id.toString(), id: employee._id.toString(), email: employee.email, role: employee.role, orgId: employee.companyId.toString() }, secret, { expiresIn: '7d' });
+        const companyName = company?.companyName || 'Workspace';
+        const secret = (0, hrmsAuth_1.getJwtSecret)();
+        const token = jsonwebtoken_1.default.sign({ _id: employee._id.toString(), id: employee._id.toString(), email: employee.email, role: employee.role, orgId: employee.companyId.toString(), companyId: employee.companyId.toString() }, secret, { expiresIn: '7d' });
         res.cookie('accessToken_hrms', token, { httpOnly: true, secure: false, sameSite: 'lax' });
         res.cookie('accessToken', token, { httpOnly: true, secure: false, sameSite: 'lax' });
         const userData = {
             _id: employee._id.toString(),
             id: employee._id.toString(),
             email: employee.email,
-            firstName: employee.firstName || 'Nitesh',
-            lastName: employee.lastName || 'Thakur',
-            role: employee.role || 'Admin',
+            firstName: employee.firstName || '',
+            lastName: employee.lastName || '',
+            role: employee.role || 'Employee',
+            companyId: employee.companyId.toString(),
+            orgId: employee.companyId.toString(),
             company: {
                 _id: employee.companyId.toString(),
                 id: employee.companyId.toString(),
                 name: companyName,
-                companyName: companyName
+                companyName: companyName,
+                subdomain: company?.subdomain,
+                currency: company?.currency || 'INR'
             }
         };
         return res.json({
             success: true,
             token,
             user: userData,
-            data: {
-                token,
-                user: userData
-            }
+            data: { token, user: userData }
         });
     }
     catch (err) {
@@ -435,9 +470,9 @@ app.get(['/api/me/workspace', '/api/v1/workspace/entitlements'], entitlements_1.
         data: req.tenant || null
     });
 });
-app.get(['/api/v1/books/me', '/v1/books/me'], async (req, res) => {
+app.get(['/api/v1/books/me', '/v1/books/me'], hrmsAuth_1.verifyCapyngenToken, async (req, res) => {
     try {
-        const orgId = req.org?._id || req.headers['x-org-id'] || req.headers['x-company-id'];
+        const orgId = req.org?._id;
         if (!orgId) {
             return res.status(401).json({ success: false, message: 'Unauthorized: Company context missing' });
         }
@@ -482,11 +517,18 @@ app.get(['/api/v1/books/me', '/v1/books/me'], async (req, res) => {
                 const merged = await (0, entitlements_1.getMergedFinanceEntitlements)(subdomain, currentProduct);
                 if (merged.current) {
                     entitlements = merged.current;
+                    const normalizedProds = (merged.products || []).map((p) => (0, entitlements_1.normalizeEntitlementProduct)(p));
+                    const hasInventoryProduct = normalizedProds.includes('inventory');
+                    const filterCrossProductKeys = (keys) => hasInventoryProduct
+                        ? keys
+                        : keys.filter((k) => !k.startsWith('accounts-inventory') && !k.startsWith('accounts-reports-inventory'));
                     if (merged.status === 200 && merged.current.entitled) {
+                        const rawModules = merged.modules.length > 0 ? merged.modules : (plan?.modules || []);
+                        const rawFeatures = merged.features.length > 0 ? merged.features : (plan?.featureKeys || []);
                         plan = {
                             ...(plan || { name: merged.current.subscription?.planName || 'Active Plan' }),
-                            modules: merged.modules.length > 0 ? merged.modules : (plan?.modules || []),
-                            featureKeys: merged.features.length > 0 ? merged.features : (plan?.featureKeys || []),
+                            modules: rawModules,
+                            featureKeys: filterCrossProductKeys(rawFeatures),
                         };
                         subscription = {
                             ...(subscription || {}),
@@ -514,10 +556,23 @@ app.get(['/api/v1/books/me', '/v1/books/me'], async (req, res) => {
         catch (entErr) {
             console.warn('[Entitlements] /books/me fallback to DB plan:', entErr?.message || entErr);
         }
+        let planQuota = { planName: plan?.name || 'Current Plan', quotas: [] };
+        try {
+            planQuota = await PlanQuotaService_1.PlanQuotaService.getQuotaSummary(String(orgId));
+        }
+        catch { }
         const dataObj = {
             subscription: subscription || null,
             plan: plan || null,
-            role: req.user?.role || 'Admin',
+            planQuota,
+            role: req.user?.role || 'Employee',
+            company: company ? {
+                _id: company._id.toString(),
+                companyName: company.companyName,
+                subdomain: company.subdomain,
+                currency: company.currency || 'INR',
+                country: company.country || 'IN',
+            } : null,
             entitlements
         };
         return res.json({
@@ -531,7 +586,11 @@ app.get(['/api/v1/books/me', '/v1/books/me'], async (req, res) => {
     }
 });
 app.use(requestContext_1.requestContextMiddleware);
-app.use(express_1.default.json());
+app.use(express_1.default.json({
+    verify: (req, _res, buf) => {
+        req.rawBody = buf.toString('utf8');
+    }
+}));
 app.use(apiContract_1.apiContract);
 // Auto-detect Domain Source (Books, Billing, Inventory) for Cross-Product Data Integrity
 // Sets req.body.source safely without altering business logic or overriding explicit source
@@ -558,11 +617,11 @@ app.use((req, res, next) => {
 });
 // Core public/authentication and context-backed organization/RBAC routes.
 app.use('/api/v1/organizations', hrmsAuth_1.verifyCapyngenToken, rbacMiddleware_1.loadRbacContext, orgRoutes_1.default);
-app.use('/api/v1/rbac', hrmsAuth_1.verifyCapyngenToken, rbacMiddleware_1.loadRbacContext, rbacRoutes_1.default);
+app.use('/api/v1/rbac', hrmsAuth_1.verifyCapyngenToken, rbacMiddleware_1.loadRbacContext, planQuotaMiddleware_1.dynamicPlanQuotaInterceptor, rbacRoutes_1.default);
 app.use('/api/v1/approvals', hrmsAuth_1.verifyCapyngenToken, rbacMiddleware_1.loadRbacContext, approvalRoutes_1.default);
 app.use('/api/v1/books/approvals', hrmsAuth_1.verifyCapyngenToken, rbacMiddleware_1.loadRbacContext, approvalRoutes_1.default);
 // User & Settings Compatibility Routes
-app.post('/api/v1/settings/users/books-only-user', hrmsAuth_1.verifyCapyngenToken, rbacMiddleware_1.loadRbacContext, userManagementController_1.inviteUser);
+app.post('/api/v1/settings/users/books-only-user', hrmsAuth_1.verifyCapyngenToken, rbacMiddleware_1.loadRbacContext, planQuotaMiddleware_1.dynamicPlanQuotaInterceptor, userManagementController_1.inviteUser);
 app.patch('/api/v1/settings/users/:id/books-role', hrmsAuth_1.verifyCapyngenToken, rbacMiddleware_1.loadRbacContext, userManagementController_1.assignEmployeeRole);
 app.get('/api/v1/settings/users', hrmsAuth_1.verifyCapyngenToken, rbacMiddleware_1.loadRbacContext, userManagementController_1.getOrganizationUsers);
 app.post('/api/v1/books/admin/purge-test-data', hrmsAuth_1.verifyCapyngenToken, rbacMiddleware_1.loadRbacContext, adminDataController_1.purgeCompanyTestData);
@@ -577,7 +636,7 @@ app.use('/api/v1/upload', uploadRoutes_1.default);
 app.use('/api/v1/integration', integrationRoutes_1.default);
 app.use('/api/v1/integrations', integrationRoutes_1.default);
 app.use('/api/v1/portal', customerPortalRoutes_1.default);
-app.use('/api/v1/erp', erpV3Routes_1.default);
+app.use('/api/v1/erp', entitlements_1.requireEntitlement, hrmsAuth_1.verifyCapyngenToken, erpV3Routes_1.default);
 // Fetch user subscription data without blocking it
 app.get('/api/v1/books/debug-me', hrmsAuth_1.verifyCapyngenToken, async (req, res) => {
     try {
@@ -586,27 +645,36 @@ app.get('/api/v1/books/debug-me', hrmsAuth_1.verifyCapyngenToken, async (req, re
         const allSubsByCompanyId = await mongoose_1.default.connection.collection('subscriptions').find({ companyId: new mongoose_1.default.Types.ObjectId(orgId) }).toArray();
         const allSubsByOrgId = await mongoose_1.default.connection.collection('subscriptions').find({ orgId: new mongoose_1.default.Types.ObjectId(orgId) }).toArray();
         const allSubsByStringCompanyId = await mongoose_1.default.connection.collection('subscriptions').find({ companyId: orgId }).toArray();
-        // Find any subscription where the planId matches the Enterprise plan just to see how it's structured
-        const anySub = await mongoose_1.default.connection.collection('subscriptions').findOne({});
         res.json({
             orgIdFromToken: orgId,
             companyProfileFound: !!company,
             companySubscriptionId: company?.subscriptionId,
             subsFoundByCompanyIdObj: allSubsByCompanyId.length,
             subsFoundByOrgIdObj: allSubsByOrgId.length,
-            subsFoundByCompanyIdStr: allSubsByStringCompanyId.length,
-            sampleSubStructure: anySub
+            subsFoundByCompanyIdStr: allSubsByStringCompanyId.length
         });
     }
     catch (err) {
         res.json({ error: err.message });
     }
 });
-app.use('/api/v1/books/public-test', require('./domains/books/routes/testRoutes').default);
-app.use('/api/v1/books', entitlements_1.requireEntitlement, hrmsAuth_1.verifyCapyngenToken, hrmsAuth_1.requireBooksSubscription);
-app.use(['/api/v1/billing', '/api/v1/inventory'], entitlements_1.requireEntitlement);
+app.use('/api/v1/books', entitlements_1.requireEntitlement, hrmsAuth_1.verifyCapyngenToken, hrmsAuth_1.requireBooksSubscription, planQuotaMiddleware_1.dynamicPlanQuotaInterceptor);
+app.use('/api/v1/billing', entitlements_1.requireEntitlement, (0, entitlements_1.requireProduct)('billing'), hrmsAuth_1.verifyCapyngenToken, planQuotaMiddleware_1.dynamicPlanQuotaInterceptor);
+app.use('/api/v1/inventory', entitlements_1.requireEntitlement, (0, entitlements_1.requireProduct)('inventory'), hrmsAuth_1.verifyCapyngenToken, planQuotaMiddleware_1.dynamicPlanQuotaInterceptor);
+app.get(['/api/v1/books/plan-quotas', '/api/v1/billing/plan-quotas', '/api/v1/inventory/plan-quotas'], hrmsAuth_1.verifyCapyngenToken, async (req, res) => {
+    try {
+        const orgId = req.org?._id || req.org?.id || '';
+        if (!orgId)
+            return res.status(401).json({ success: false, message: 'Unauthorized: Company context missing' });
+        const summary = await PlanQuotaService_1.PlanQuotaService.getQuotaSummary(String(orgId));
+        return res.json({ success: true, data: summary });
+    }
+    catch (err) {
+        return res.status(500).json({ success: false, message: err.message });
+    }
+});
 app.use('/api/v1/books/items', (0, hrmsAuth_1.requireFeature)('accounts-items-directory'), itemRoutes_2.default);
-app.use('/api/v1/books/inventory-adjustments', (0, hrmsAuth_1.requireFeature)('accounts-items-inventory-adjustments'), inventoryAdjustmentRoutes_1.default);
+app.use('/api/v1/books/inventory-adjustments', (0, entitlements_1.requireProduct)('inventory'), (0, hrmsAuth_1.requireFeature)('accounts-items-inventory-adjustments'), inventoryAdjustmentRoutes_1.default);
 app.use(['/api/v1/books/sales/customers', '/api/v1/books/customers'], (0, hrmsAuth_1.requireFeature)('accounts-sales-customers'), customerRoutes_2.default);
 app.use(['/api/v1/books/purchases/vendors', '/api/v1/books/vendors'], (0, hrmsAuth_1.requireFeature)('accounts-purchases-vendors'), vendorRoutes_1.default);
 app.use('/api/v1/books/purchases/expenses', (0, hrmsAuth_1.requireFeature)('accounts-purchases-expenses'), expenseRoutes_1.default);
@@ -624,24 +692,23 @@ app.use('/api/v1/books/sales/recurring-invoices', (0, hrmsAuth_1.requireFeature)
 app.use('/api/v1/books/sales/delivery-challans', (0, hrmsAuth_1.requireFeature)('accounts-sales-delivery-challans'), deliveryChallanRoutes_1.default);
 app.use('/api/v1/books/sales/payments-received', (0, hrmsAuth_1.requireFeature)('accounts-sales-payments-received'), paymentReceivedRoutes_1.default);
 app.use('/api/v1/books/sales/credit-notes', (0, hrmsAuth_1.requireFeature)('accounts-sales-credit-notes'), creditNoteRoutes_1.default);
-// Books routers declared in the source but previously not mounted.
+// Books routers declared in the source
 app.use('/api/v1/books/dashboard', dashboardRoutes_1.default);
-app.use('/api/v1/books/inventory/machines', machineRoutes_1.default);
-app.use('/api/v1/books/inventory/routings', routingRoutes_1.default);
-app.use('/api/v1/books/inventory/work-orders', workOrderRoutes_1.default);
-app.use('/api/v1/books/inventory/mrp', mrpPlanningRoutes_1.default);
-app.use('/api/v1/books/inventory/ai', aiInventoryRoutes_1.default);
-app.use('/api/v1/books/inventory/warehouses', warehouseRoutes_1.default);
-app.use('/api/v1/books/inventory/transfer-orders', transferOrderRoutes_1.default);
-app.use('/api/v1/books/inventory/shipments', shipmentRoutes_1.default);
-app.use('/api/v1/books/inventory/packages', packageRoutes_1.default);
+app.use('/api/v1/books/inventory/machines', (0, entitlements_1.requireProduct)('inventory'), machineRoutes_1.default);
+app.use('/api/v1/books/inventory/routings', (0, entitlements_1.requireProduct)('inventory'), routingRoutes_1.default);
+app.use('/api/v1/books/inventory/work-orders', (0, entitlements_1.requireProduct)('inventory'), workOrderRoutes_1.default);
+app.use('/api/v1/books/inventory/mrp', (0, entitlements_1.requireProduct)('inventory'), mrpPlanningRoutes_1.default);
+app.use('/api/v1/books/inventory/ai', (0, entitlements_1.requireProduct)('inventory'), aiInventoryRoutes_1.default);
+app.use('/api/v1/books/inventory/warehouses', (0, entitlements_1.requireProduct)('inventory'), warehouseRoutes_1.default);
+app.use('/api/v1/books/inventory/transfer-orders', (0, entitlements_1.requireProduct)('inventory'), transferOrderRoutes_1.default);
+app.use('/api/v1/books/inventory/shipments', (0, entitlements_1.requireProduct)('inventory'), shipmentRoutes_1.default);
+app.use('/api/v1/books/inventory/packages', (0, entitlements_1.requireProduct)('inventory'), packageRoutes_1.default);
 app.use('/api/v1/inventory/packages', packageRoutes_1.default);
 app.use('/api/v1/inventory/items', itemRoutes_2.default);
-app.use('/api/v1/books/inventory/landed-costs', landedCostRoutes_1.default);
-app.use('/api/v1/books/inventory/cycle-counts', cycleCountRoutes_1.default);
+app.use('/api/v1/books/inventory/landed-costs', (0, entitlements_1.requireProduct)('inventory'), landedCostRoutes_1.default);
+app.use('/api/v1/books/inventory/cycle-counts', (0, entitlements_1.requireProduct)('inventory'), cycleCountRoutes_1.default);
 app.use('/api/v1/inventory/delivery-challans', deliveryChallanRoutes_1.default);
 app.use(['/api/v1/books/chart-of-accounts', '/api/v1/books/accountant/chart-of-accounts', '/api/v1/books/accounts'], chartOfAccountRoutes_1.default);
-app.use('/api/v1/books/accounts', chartOfAccountRoutes_1.default);
 app.use('/api/v1/books/dimensions', dimensionRoutes_1.dimensionRoutes);
 app.use('/api/v1/books/branches', dimensionRoutes_1.branchRoutes);
 app.use('/api/v1/books/fiscal-calendars', fiscalCalendarRoutes_1.fiscalCalendarRoutes);
@@ -649,9 +716,8 @@ app.use('/api/v1/books/inter-company', interCompanyRoutes_1.interCompanyRoutes);
 app.use('/api/v1/books/ai', aiRoutes_1.aiRoutes);
 app.use(['/api/v1/books/journals', '/api/v1/books/accountant/journals'], journalRoutes_1.default);
 app.use(['/api/v1/books/recurring-journals', '/api/v1/books/accountant/recurring-journals'], recurringJournalRoutes_1.default);
-app.use('/api/v1/books/reconciliation', reconciliationRoutes_1.default);
+app.use(['/api/v1/books/reconciliation', '/api/v1/books/banking/reconciliation'], reconciliationRoutes_1.default);
 app.use('/api/v1/books/banking/accounts', bankAccountRoutes_1.default);
-app.use(['/api/v1/books/banking/reconciliation', '/api/v1/books/reconciliation'], reconciliationRoutes_1.default);
 app.use('/api/v1/books/banking/feeds', (req, res) => res.json({ success: true, count: 0, data: [] }));
 app.use('/api/v1/books/banking/transactions', (req, res) => res.json({ success: true, count: 0, data: [] }));
 app.use(['/api/v1/books/banking/rules', '/api/v1/books/banking-rules'], (req, res) => res.json({ success: true, count: 1, data: [{ _id: '1', ruleName: 'Default Banking Rule', status: 'Active' }] }));
@@ -707,7 +773,8 @@ app.use('/api/v1/inventory/shipments', shipmentRoutes_1.default);
 app.use(['/api/v1/inventory/sales/sales-orders', '/api/v1/billing/sales-orders', '/api/v1/billing/sales/sales-orders'], salesOrderRoutes_1.default);
 app.use('/api/v1/inventory/sales/delivery-challans', deliveryChallanRoutes_1.default);
 app.use(['/api/v1/inventory/sales/customers', '/api/v1/inventory/customers'], customerRoutes_2.default);
-app.use(['/api/v1/inventory/sales/returns', '/api/v1/inventory/returns', '/api/v1/books/inventory/sales/returns', '/api/v1/books/sales/returns'], salesReturnRoutes_1.default);
+app.use(['/api/v1/inventory/sales/returns', '/api/v1/inventory/returns'], salesReturnRoutes_1.default);
+app.use(['/api/v1/books/inventory/sales/returns', '/api/v1/books/sales/returns'], (0, entitlements_1.requireProduct)('inventory'), salesReturnRoutes_1.default);
 app.use(['/api/v1/inventory/fulfillment', '/api/v1/inventory/fulfillment-orders'], fulfillmentOrderRoutes_1.default);
 app.use('/api/v1/inventory/purchases/purchase-orders', purchaseOrderRoutes_1.default);
 app.use(['/api/v1/inventory/purchases/receives', '/api/v1/inventory/purchase-receives'], purchaseReceiveRoutes_1.default);

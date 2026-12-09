@@ -44,9 +44,14 @@ const mongoose_1 = __importDefault(require("mongoose"));
 const Invoice_1 = __importDefault(require("../models/Invoice"));
 const ApprovalWorkflowService_1 = require("../../../core/services/ApprovalWorkflowService");
 const UserOrganization_1 = require("../../core/models/UserOrganization");
+const tenantFilter_1 = require("../../../core/utils/tenantFilter");
+const WebhookDispatcherService_1 = require("../services/WebhookDispatcherService");
 const createInvoice = async (req, res, next) => {
     try {
-        const orgId = context_1.requestContext.getStore()?.orgId || req.org?._id?.toString() || req.body.orgId || 'SYSTEM';
+        const orgId = (0, tenantFilter_1.resolveStrictOrgId)(req);
+        if (!orgId) {
+            return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+        }
         const user = req.user;
         const userId = user?._id?.toString() || user?.id || context_1.requestContext.getStore()?.userId;
         let invoiceNumber = req.body.invoiceNumber;
@@ -144,6 +149,16 @@ const createInvoice = async (req, res, next) => {
             catch (eventErr) {
                 console.warn('Invoice eventBus error:', eventErr);
             }
+            WebhookDispatcherService_1.WebhookDispatcherService.dispatchBillingEvent(orgId, 'invoice.created', {
+                crmClientId: invoice.crmClientId,
+                crmDealId: invoice.crmDealId,
+                customerId: invoice.customer?._id?.toString() || invoice.customer?.toString(),
+                invoiceNumber: invoice.invoiceNumber,
+                number: invoice.invoiceNumber,
+                total: invoice.total,
+                currency: invoice.currency || 'INR',
+                status: invoice.status
+            }, { domain: 'billing', entityId: invoice._id.toString() }).catch(() => { });
         }
         res.status(201).json({ success: true, data: invoice });
     }
@@ -156,7 +171,6 @@ const createInvoice = async (req, res, next) => {
     }
 };
 exports.createInvoice = createInvoice;
-const tenantFilter_1 = require("../../../core/utils/tenantFilter");
 const getInvoices = async (req, res, next) => {
     try {
         const tenantFilter = (0, tenantFilter_1.buildTenantFilter)(req);
@@ -210,7 +224,9 @@ const updateInvoice = async (req, res, next) => {
                 req.body.balanceDue = req.body.total;
             }
         }
-        const orgId = (context_1.requestContext.getStore()?.orgId || originalInvoice.orgId || 'SYSTEM');
+        const orgId = (0, tenantFilter_1.resolveStrictOrgId)(req) || (originalInvoice.orgId ? String(originalInvoice.orgId) : '');
+        if (!orgId)
+            return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
         const user = req.user;
         const userId = user?._id?.toString() || user?.id || context_1.requestContext.getStore()?.userId;
         // Check if status is transitioning to Pending Approval
@@ -233,6 +249,31 @@ const updateInvoice = async (req, res, next) => {
         const invoice = await Invoice_1.default.findOneAndUpdate({ _id: req.params.id, ...tenantFilter }, req.body, { new: true, runValidators: true }).populate('customer').populate('items.item');
         if (!invoice)
             return res.status(404).json({ success: false, message: 'Invoice not found' });
+        if (originalInvoice.status !== 'Paid' && invoice.status === 'Paid') {
+            WebhookDispatcherService_1.WebhookDispatcherService.dispatchBillingEvent(orgId, 'invoice.paid', {
+                crmClientId: invoice.crmClientId,
+                crmDealId: invoice.crmDealId,
+                customerId: invoice.customer?._id?.toString() || invoice.customer?.toString(),
+                invoiceNumber: invoice.invoiceNumber,
+                number: invoice.invoiceNumber,
+                total: invoice.total,
+                amount: invoice.total,
+                currency: invoice.currency || 'INR',
+                status: 'Paid'
+            }, { domain: 'billing', entityId: invoice._id.toString() }).catch(() => { });
+        }
+        else if (originalInvoice.status === 'Draft' && invoice.status !== 'Draft' && invoice.status !== 'Void' && invoice.status !== 'Pending Approval') {
+            WebhookDispatcherService_1.WebhookDispatcherService.dispatchBillingEvent(orgId, 'invoice.created', {
+                crmClientId: invoice.crmClientId,
+                crmDealId: invoice.crmDealId,
+                customerId: invoice.customer?._id?.toString() || invoice.customer?.toString(),
+                invoiceNumber: invoice.invoiceNumber,
+                number: invoice.invoiceNumber,
+                total: invoice.total,
+                currency: invoice.currency || 'INR',
+                status: invoice.status
+            }, { domain: 'billing', entityId: invoice._id.toString() }).catch(() => { });
+        }
         if (invoice.status === 'Void') {
             await ledgerService_1.LedgerService.voidTransaction(orgId, invoice._id.toString(), new Date());
         }
@@ -268,7 +309,7 @@ const deleteInvoice = async (req, res, next) => {
             return res.status(400).json({ success: false, message: 'Cannot delete an invoice that has payments applied. Delete payments first.' });
         }
         const invoice = await Invoice_1.default.findOneAndDelete({ _id: req.params.id, ...tenantFilter });
-        const orgId = context_1.requestContext.getStore()?.orgId || originalInvoice.orgId || 'SYSTEM';
+        const orgId = (0, tenantFilter_1.resolveStrictOrgId)(req) || (originalInvoice.orgId ? String(originalInvoice.orgId) : '');
         await ledgerService_1.LedgerService.deleteTransaction(orgId, originalInvoice._id.toString());
         res.status(200).json({ success: true, data: {} });
     }
@@ -313,7 +354,16 @@ const sendInvoiceEmail = async (req, res) => {
             return res.status(400).json({ success: false, message: 'No recipient email specified and customer has no email on file' });
         }
         const { emailService } = await Promise.resolve().then(() => __importStar(require('../../../core/services/emailService')));
-        const baseUrl = process.env.FRONTEND_URL || 'https://spinny.books.orinite.com';
+        const originHeader = req.get('origin') || (req.get('host') ? `${req.protocol}://${req.get('host')}` : '');
+        const baseUrl = (process.env.FRONTEND_URL || originHeader).replace(/\/$/, '');
+        const { CustomerPortalService } = await Promise.resolve().then(() => __importStar(require('../services/CustomerPortalService')));
+        const secureLink = cust?._id
+            ? await CustomerPortalService.generateSecurePortalLink(String(cust._id), tenantFilter, baseUrl).catch(() => '')
+            : '';
+        const tokenParam = secureLink.includes('token=') ? secureLink.split('token=')[1] : '';
+        const portalUrl = baseUrl
+            ? `${baseUrl}/portal/invoices/pay/${invoice._id}${tokenParam ? `?token=${tokenParam}` : ''}`
+            : '';
         const result = await emailService.sendInvoiceEmail({
             to: recipientEmail,
             customerName: cust?.displayName || cust?.name || 'Valued Customer',
@@ -323,7 +373,7 @@ const sendInvoiceEmail = async (req, res) => {
             totalAmount: Number(invoice.total || 0),
             balanceDue: Number(invoice.balanceDue ?? invoice.total ?? 0),
             currency: invoice.currency || 'INR',
-            portalUrl: `${baseUrl}/portal/invoices/pay/${invoice._id}`,
+            portalUrl,
             items: (invoice.items || []).map((li) => ({
                 name: li.item?.name || li.description || 'Line Item',
                 quantity: li.quantity || 1,

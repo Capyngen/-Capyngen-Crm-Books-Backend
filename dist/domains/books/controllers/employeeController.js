@@ -5,29 +5,19 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.getOrgHierarchy = exports.deleteEmployee = exports.updateEmployee = exports.createEmployee = exports.getEmployeeById = exports.getEmployees = void 0;
 const Employee_1 = __importDefault(require("../models/Employee"));
+const tenantFilter_1 = require("../../../core/utils/tenantFilter");
+const HrmsSyncService_1 = require("../services/HrmsSyncService");
 const getEmployees = async (req, res) => {
     try {
-        const orgId = req.org?._id || req.query.orgId || req.query.companyId;
-        const query = {};
-        if (orgId) {
-            query.$or = [{ orgId }, { companyId: orgId }];
+        const orgId = (0, tenantFilter_1.resolveStrictOrgId)(req);
+        if (!orgId) {
+            return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
         }
-        if (req.query.status) {
-            query.status = req.query.status;
-        }
-        if (req.query.department) {
-            query.department = req.query.department;
-        }
-        if (req.query.search) {
-            const s = String(req.query.search);
-            query.$or = [
-                { employeeName: { $regex: s, $options: 'i' } },
-                { employeeCode: { $regex: s, $options: 'i' } },
-                { email: { $regex: s, $options: 'i' } },
-                { designation: { $regex: s, $options: 'i' } }
-            ];
-        }
-        const employees = await Employee_1.default.find(query).sort({ employeeCode: 1, createdAt: -1 });
+        const employees = await HrmsSyncService_1.HrmsSyncService.getEmployees(orgId, {
+            status: req.query.status ? String(req.query.status) : undefined,
+            department: req.query.department ? String(req.query.department) : undefined,
+            search: req.query.search ? String(req.query.search) : undefined,
+        });
         res.json({ success: true, data: employees, count: employees.length });
     }
     catch (error) {
@@ -37,7 +27,7 @@ const getEmployees = async (req, res) => {
 exports.getEmployees = getEmployees;
 const getEmployeeById = async (req, res) => {
     try {
-        const employee = await Employee_1.default.findById(req.params.id);
+        const employee = await Employee_1.default.findOne((0, tenantFilter_1.scopedIdFilter)(String(req.params.id), req));
         if (!employee) {
             return res.status(404).json({ success: false, message: 'Employee not found' });
         }
@@ -50,11 +40,13 @@ const getEmployeeById = async (req, res) => {
 exports.getEmployeeById = getEmployeeById;
 const createEmployee = async (req, res) => {
     try {
-        const orgId = req.org?._id || req.body.orgId || req.body.companyId || 'SYSTEM';
-        // Auto-generate employeeCode if omitted
+        const orgId = (0, tenantFilter_1.resolveStrictOrgId)(req);
+        if (!orgId) {
+            return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+        }
         let employeeCode = req.body.employeeCode;
         if (!employeeCode) {
-            const count = await Employee_1.default.countDocuments({ $or: [{ orgId }, { companyId: orgId }] });
+            const count = await Employee_1.default.countDocuments((0, tenantFilter_1.buildTenantFilter)(orgId));
             employeeCode = `EMP-${String(count + 1).padStart(3, '0')}`;
         }
         const firstName = req.body.firstName || req.body.employeeName?.split(' ')[0] || 'Employee';
@@ -86,7 +78,7 @@ const updateEmployee = async (req, res) => {
                 req.body.employeeName = `${fn} ${ln}`.trim();
             }
         }
-        const updated = await Employee_1.default.findByIdAndUpdate(req.params.id, req.body, { new: true });
+        const updated = await Employee_1.default.findOneAndUpdate((0, tenantFilter_1.scopedIdFilter)(String(req.params.id), req), req.body, { new: true });
         if (!updated) {
             return res.status(404).json({ success: false, message: 'Employee not found' });
         }
@@ -99,7 +91,7 @@ const updateEmployee = async (req, res) => {
 exports.updateEmployee = updateEmployee;
 const deleteEmployee = async (req, res) => {
     try {
-        const deleted = await Employee_1.default.findByIdAndUpdate(req.params.id, { status: 'Terminated' }, { new: true });
+        const deleted = await Employee_1.default.findOneAndUpdate((0, tenantFilter_1.scopedIdFilter)(String(req.params.id), req), { status: 'Terminated' }, { new: true });
         if (!deleted) {
             return res.status(404).json({ success: false, message: 'Employee not found' });
         }
@@ -112,15 +104,14 @@ const deleteEmployee = async (req, res) => {
 exports.deleteEmployee = deleteEmployee;
 const getOrgHierarchy = async (req, res) => {
     try {
-        const orgId = req.org?._id || req.query.orgId || req.query.companyId;
-        const query = { status: { $ne: 'Terminated' } };
-        if (orgId) {
-            query.$or = [{ orgId }, { companyId: orgId }];
+        const orgId = (0, tenantFilter_1.resolveStrictOrgId)(req);
+        if (!orgId) {
+            return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
         }
-        const employees = await Employee_1.default.find(query).select('employeeName employeeCode department designation role managerId');
-        // Build tree
+        const employees = await HrmsSyncService_1.HrmsSyncService.getEmployees(orgId);
+        const active = employees.filter((e) => e.status !== 'Terminated');
         const empMap = new Map();
-        employees.forEach(e => empMap.set(e._id.toString(), { ...e.toObject(), reportees: [] }));
+        active.forEach((e) => empMap.set(e._id.toString(), { ...e, reportees: [] }));
         const rootNodes = [];
         empMap.forEach((emp) => {
             if (emp.managerId && empMap.has(emp.managerId.toString())) {

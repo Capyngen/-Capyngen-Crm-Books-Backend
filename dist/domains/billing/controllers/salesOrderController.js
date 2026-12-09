@@ -12,12 +12,16 @@ const SalesOrderFulfillmentService_1 = require("../services/SalesOrderFulfillmen
 const ApprovalWorkflowService_1 = require("../../../core/services/ApprovalWorkflowService");
 const PostingEngine_1 = require("../../books/services/PostingEngine");
 const Item_1 = __importDefault(require("../../inventory/models/Item"));
+const tenantFilter_1 = require("../../../core/utils/tenantFilter");
+const WebhookDispatcherService_1 = require("../services/WebhookDispatcherService");
 const createSalesOrder = async (req, res, next) => {
     try {
         const { orgId, user, userId, userRole, roleId } = await ApprovalWorkflowService_1.ApprovalWorkflowService.resolveUserContext(req);
+        if (!orgId)
+            return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
         let salesOrderNumber = req.body.salesOrderNumber;
         if (!salesOrderNumber) {
-            let nextNum = (await SalesOrder_1.default.countDocuments()) + 1;
+            let nextNum = (await SalesOrder_1.default.countDocuments((0, tenantFilter_1.buildTenantFilter)(orgId))) + 1;
             let isUnique = false;
             while (!isUnique) {
                 salesOrderNumber = `SO-${String(nextNum).padStart(5, '0')}`;
@@ -102,7 +106,6 @@ const createSalesOrder = async (req, res, next) => {
     }
 };
 exports.createSalesOrder = createSalesOrder;
-const tenantFilter_1 = require("../../../core/utils/tenantFilter");
 const getSalesOrders = async (req, res, next) => {
     try {
         const tenantFilter = (0, tenantFilter_1.buildTenantFilter)(req);
@@ -189,7 +192,9 @@ exports.fulfillSalesOrder = fulfillSalesOrder;
 const convertToDeliveryChallan = async (req, res, next) => {
     try {
         const { orgId, user, userId } = await ApprovalWorkflowService_1.ApprovalWorkflowService.resolveUserContext(req);
-        const so = await SalesOrder_1.default.findById(req.params.id);
+        if (!orgId)
+            return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+        const so = await SalesOrder_1.default.findOne((0, tenantFilter_1.scopedIdFilter)(String(req.params.id), orgId));
         if (!so)
             return res.status(404).json({ success: false, message: 'Sales Order not found' });
         let nextNum = (await DeliveryChallan_1.default.countDocuments({ $or: [{ orgId }, { companyId: orgId }] })) + 1;
@@ -225,13 +230,12 @@ const convertToDeliveryChallan = async (req, res, next) => {
             approvalStatus: 'Approved',
             createdBy: userId
         });
-        // Physical stock deduction & release committed stock
+        // Physical stock deduction & release committed stock (tenant scoped)
+        const soFilter = (0, tenantFilter_1.buildTenantFilter)(orgId);
         for (const line of dcItems) {
             if (line.item) {
                 const qty = Number(line.quantity || 0);
-                await Item_1.default.findByIdAndUpdate(line.item, {
-                    $inc: { stock: -qty, currentStock: -qty, stockQuantity: -qty, committedStock: -qty }
-                });
+                await Item_1.default.findOneAndUpdate({ _id: line.item, ...soFilter }, { $inc: { stock: -qty, currentStock: -qty, stockQuantity: -qty, stockOnHand: -qty, committedStock: -qty } });
             }
         }
         // Post COGS GL entry
@@ -252,7 +256,9 @@ exports.convertToDeliveryChallan = convertToDeliveryChallan;
 const convertToInvoice = async (req, res, next) => {
     try {
         const { orgId, user, userId } = await ApprovalWorkflowService_1.ApprovalWorkflowService.resolveUserContext(req);
-        const so = await SalesOrder_1.default.findById(req.params.id);
+        if (!orgId)
+            return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+        const so = await SalesOrder_1.default.findOne((0, tenantFilter_1.scopedIdFilter)(String(req.params.id), orgId));
         if (!so)
             return res.status(404).json({ success: false, message: 'Sales Order not found' });
         let nextNum = (await Invoice_1.default.countDocuments({ $or: [{ orgId }, { companyId: orgId }] })) + 1;
@@ -289,10 +295,23 @@ const convertToInvoice = async (req, res, next) => {
             status: 'Open',
             approvalStatus: 'Approved',
             postingStatus: 'Posted',
+            crmClientId: so.crmClientId,
+            crmDealId: so.crmDealId,
+            source: so.crmDealId ? 'crm' : (so.source || 'direct'),
             createdBy: userId
         });
         so.status = 'Invoiced';
         await so.save();
+        WebhookDispatcherService_1.WebhookDispatcherService.dispatchBillingEvent(orgId, 'invoice.created', {
+            crmClientId: invoice.crmClientId || so.crmClientId,
+            crmDealId: invoice.crmDealId || so.crmDealId,
+            customerId: invoice.customer?.toString(),
+            invoiceNumber: invoice.invoiceNumber,
+            number: invoice.invoiceNumber,
+            total: invoice.total,
+            currency: invoice.currency || 'INR',
+            status: invoice.status
+        }, { domain: 'billing', entityId: invoice._id.toString() }).catch(() => { });
         // GL Posting
         await PostingEngine_1.PostingEngine.handleEvent('INVOICE_APPROVED', {
             invoiceId: invoice._id.toString(),

@@ -29,6 +29,7 @@ export const apiContract = (req: Request, res: Response, next: NextFunction) => 
     return originalJson({
       success: isSuccess,
       message,
+      ...(body?.code ? { code: body.code } : {}),
       data,
       ...(meta ? { meta } : {}),
     });

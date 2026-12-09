@@ -9,9 +9,14 @@ const PayrollBatch_1 = __importDefault(require("../models/PayrollBatch"));
 const Payslip_1 = __importDefault(require("../models/Payslip"));
 const PayrollService_1 = require("../services/PayrollService");
 const StatutoryComplianceService_1 = require("../services/StatutoryComplianceService");
+const tenantFilter_1 = require("../../../core/utils/tenantFilter");
+const HrmsSyncService_1 = require("../services/HrmsSyncService");
 const processPayrollBatch = async (req, res) => {
     try {
-        const orgId = req.org?._id || req.body.orgId || req.body.companyId || 'SYSTEM';
+        const orgId = (0, tenantFilter_1.resolveStrictOrgId)(req);
+        if (!orgId) {
+            return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+        }
         const month = Number(req.body.month);
         const year = Number(req.body.year || new Date().getFullYear());
         const processedBy = req.user?.email || 'Payroll Admin';
@@ -33,19 +38,31 @@ const processPayrollBatch = async (req, res) => {
 exports.processPayrollBatch = processPayrollBatch;
 const getPayrollBatches = async (req, res) => {
     try {
-        const orgId = req.org?._id || req.query.orgId || req.query.companyId;
-        const query = {};
-        if (orgId) {
-            query.$or = [{ orgId }, { companyId: orgId }];
+        const orgId = (0, tenantFilter_1.resolveStrictOrgId)(req);
+        if (!orgId) {
+            return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
         }
+        const andConditions = [(0, tenantFilter_1.buildTenantFilter)(orgId)];
         if (req.query.year) {
-            query.year = Number(req.query.year);
+            andConditions.push({ year: Number(req.query.year) });
         }
         if (req.query.status) {
-            query.status = req.query.status;
+            andConditions.push({ status: req.query.status });
         }
-        const batches = await PayrollBatch_1.default.find(query).sort({ year: -1, month: -1 });
-        res.json({ success: true, data: batches, count: batches.length });
+        const [nativeBatches, hrmsBatches] = await Promise.all([
+            PayrollBatch_1.default.find({ $and: andConditions }).sort({ year: -1, month: -1 }).lean(),
+            HrmsSyncService_1.HrmsSyncService.getHrmsPayrollBatches(orgId, {
+                year: req.query.year ? Number(req.query.year) : undefined,
+                status: req.query.status ? String(req.query.status) : undefined,
+            })
+        ]);
+        // Merge without duplicating periods that already exist as native PayrollBatch
+        const existingPeriods = new Set(nativeBatches.map((b) => `${b.year}-${b.month}`));
+        const merged = [
+            ...nativeBatches,
+            ...hrmsBatches.filter((hb) => !existingPeriods.has(`${hb.year}-${hb.month}`))
+        ].sort((a, b) => (b.year - a.year) || (b.month - a.month));
+        res.json({ success: true, data: merged, count: merged.length });
     }
     catch (error) {
         res.status(500).json({ success: false, message: error.message || 'Server Error' });
@@ -54,14 +71,59 @@ const getPayrollBatches = async (req, res) => {
 exports.getPayrollBatches = getPayrollBatches;
 const getPayrollBatchById = async (req, res) => {
     try {
-        if (!mongoose_1.default.isValidObjectId(req.params.id)) {
+        const orgId = (0, tenantFilter_1.resolveStrictOrgId)(req);
+        if (!orgId) {
+            return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+        }
+        const id = String(req.params.id);
+        if (id.startsWith('hrms_batch_')) {
+            const [yearStr, monthStr] = id.replace('hrms_batch_', '').split('-');
+            const yearNum = Number(yearStr);
+            const monthNum = Number(monthStr);
+            const [batches, records, employees] = await Promise.all([
+                HrmsSyncService_1.HrmsSyncService.getHrmsPayrollBatches(orgId, { year: yearNum }),
+                HrmsSyncService_1.HrmsSyncService.getHrmsPayrollRecords(orgId, { month: monthNum, year: yearNum, onlyCompleted: true }),
+                HrmsSyncService_1.HrmsSyncService.getEmployees(orgId)
+            ]);
+            const batch = batches.find((b) => b._id === id);
+            if (!batch) {
+                return res.status(404).json({ success: false, message: 'Payroll batch not found' });
+            }
+            const empMap = new Map(employees.map((e) => [e._id.toString(), e]));
+            const payslips = records.map((r) => {
+                const emp = empMap.get((r.employee || '').toString());
+                return {
+                    _id: r._id,
+                    payslipNumber: `PS-${yearNum}-${String(monthNum).padStart(2, '0')}-${String(r._id).slice(-4).toUpperCase()}`,
+                    employeeId: r.employee,
+                    employeeCode: emp?.employeeCode || 'EMP',
+                    employeeName: emp?.employeeName || 'Employee',
+                    email: emp?.email || '',
+                    department: emp?.department || 'General',
+                    designation: emp?.designation || 'Staff',
+                    month: (0, HrmsSyncService_1.parseMonthNumber)(r.month),
+                    year: yearNum,
+                    payrollPeriod: batch.payrollPeriod,
+                    grossSalary: Number(r.grossSalary || 0),
+                    totalDeductions: Math.max(0, Number(r.grossSalary || 0) - Number(r.netPayable || 0)),
+                    netPayable: Number(r.netPayable || 0),
+                    epfEmployee: Number(r.pfDeduction || 0),
+                    esiEmployee: Number(r.esiDeduction || 0),
+                    professionalTax: Number(r.ptDeduction || 0),
+                    tds: Number(r.taxDeducted || 0),
+                    status: r.status === 'Paid' ? 'Paid' : 'Approved',
+                };
+            });
+            return res.json({ success: true, data: { batch, payslips } });
+        }
+        if (!mongoose_1.default.isValidObjectId(id)) {
             return res.status(404).json({ success: false, message: 'Invalid batch ID' });
         }
-        const batch = await PayrollBatch_1.default.findById(req.params.id);
+        const batch = await PayrollBatch_1.default.findOne((0, tenantFilter_1.scopedIdFilter)(id, orgId));
         if (!batch) {
             return res.status(404).json({ success: false, message: 'Payroll batch not found' });
         }
-        const payslips = await Payslip_1.default.find({ batchId: batch._id }).sort({ employeeCode: 1 });
+        const payslips = await Payslip_1.default.find({ batchId: batch._id, ...(0, tenantFilter_1.buildTenantFilter)(orgId) }).sort({ employeeCode: 1 });
         res.json({
             success: true,
             data: {
@@ -159,7 +221,13 @@ const downloadESICReturn = async (req, res) => {
 exports.downloadESICReturn = downloadESICReturn;
 const getPayslipById = async (req, res) => {
     try {
-        const payslip = await Payslip_1.default.findById(req.params.id);
+        const orgId = (0, tenantFilter_1.resolveStrictOrgId)(req);
+        if (!orgId)
+            return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+        let payslip = await Payslip_1.default.findOne((0, tenantFilter_1.scopedIdFilter)(String(req.params.id), orgId));
+        if (!payslip && mongoose_1.default.connection.db && mongoose_1.default.isValidObjectId(String(req.params.id))) {
+            payslip = await mongoose_1.default.connection.db.collection('payrollrecords').findOne((0, tenantFilter_1.scopedIdFilter)(String(req.params.id), orgId));
+        }
         if (!payslip) {
             return res.status(404).json({ success: false, message: 'Payslip not found' });
         }

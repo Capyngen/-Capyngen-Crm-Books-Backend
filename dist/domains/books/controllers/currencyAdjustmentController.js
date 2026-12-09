@@ -8,8 +8,12 @@ const CurrencyAdjustment_1 = __importDefault(require("../models/CurrencyAdjustme
 const currencyService_1 = require("../services/currencyService");
 const Invoice_1 = __importDefault(require("../../billing/models/Invoice"));
 const Bill_1 = __importDefault(require("../../inventory/models/Bill"));
+const tenantFilter_1 = require("../../../core/utils/tenantFilter");
 const getOrgId = (req) => {
-    return String(req.org?._id || req.headers?.['x-org-id'] || 'default-org');
+    const orgId = (0, tenantFilter_1.resolveStrictOrgId)(req);
+    if (!orgId)
+        throw Object.assign(new Error('Unauthorized: Organization context is required'), { statusCode: 401 });
+    return orgId;
 };
 const getCurrencyAdjustments = async (req, res) => {
     try {

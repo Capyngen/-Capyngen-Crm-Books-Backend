@@ -33,13 +33,17 @@ const getDashboardData = async (req, res) => {
             Customer_1.default.find(tenantFilter).lean(),
             Vendor_1.default.find(tenantFilter).lean(),
             PaymentReceived_1.default.find(tenantFilter).populate('customer', 'name displayName companyName').sort({ createdAt: -1 }).lean(),
-            ChartOfAccount_1.ChartOfAccount.find({ ...tenantFilter, addToWatchlist: true, status: 'Active' }).lean(),
+            ChartOfAccount_1.ChartOfAccount.find({ $and: [tenantFilter, { addToWatchlist: true, status: 'Active' }] }).lean(),
             ChartOfAccount_1.ChartOfAccount.find({
-                ...tenantFilter,
-                $or: [
-                    { accountType: { $in: ['Bank', 'Cash', 'Credit Card'] } },
-                    { systemAccountType: { $in: ['bank', 'cash', 'credit_card'] } },
-                    { accountGroup: { $in: ['Bank', 'Cash', 'Cash & Bank'] } }
+                $and: [
+                    tenantFilter,
+                    {
+                        $or: [
+                            { accountType: { $in: ['Bank', 'Cash', 'Credit Card'] } },
+                            { systemAccountType: { $in: ['bank', 'cash', 'credit_card'] } },
+                            { accountGroup: { $in: ['Bank', 'Cash', 'Cash & Bank'] } }
+                        ]
+                    }
                 ]
             }).lean(),
             Quote_1.default.find(tenantFilter).lean(),

@@ -5,6 +5,7 @@ import Invoice from '../models/Invoice';
 import { PostingEngine } from '../../books/services/PostingEngine';
 import { ApprovalWorkflowService } from '../../../core/services/ApprovalWorkflowService';
 import { buildTenantFilter } from '../../../core/utils/tenantFilter';
+import { WebhookDispatcherService } from '../services/WebhookDispatcherService';
 
 export const createPaymentReceived = async (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -76,6 +77,20 @@ export const createPaymentReceived = async (req: Request, res: Response, next: N
               inv.status = 'PartiallyPaid';
             }
             await inv.save();
+
+            if (newBal === 0) {
+              WebhookDispatcherService.dispatchBillingEvent(orgId, 'invoice.paid', {
+                crmClientId: (inv as any).crmClientId,
+                crmDealId: (inv as any).crmDealId,
+                customerId: inv.customer?.toString(),
+                invoiceNumber: inv.invoiceNumber,
+                number: inv.invoiceNumber,
+                total: inv.total,
+                amount: amountPaid,
+                currency: (inv as any).currency || 'INR',
+                status: 'Paid'
+              }, { domain: 'billing', entityId: inv._id.toString() }).catch(() => {});
+            }
           }
         }
       }

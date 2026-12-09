@@ -74,11 +74,11 @@ const createPaymentMade = async (req, res, next) => {
                 paidThrough: doc.paidThrough,
                 referenceNumber: doc.referenceNumber
             });
-            // 2. Reduce bill balances if linked
+            // 2. Reduce bill balances if linked (tenant scoped)
             if (doc.bills && Array.isArray(doc.bills)) {
                 for (const b of doc.bills) {
                     if (b.billId && b.amountApplied) {
-                        const billDoc = await Bill_1.default.findById(b.billId);
+                        const billDoc = await Bill_1.default.findOne((0, tenantFilter_1.scopedIdFilter)(String(b.billId), orgId));
                         if (billDoc) {
                             const currentBalance = billDoc.balanceDue ?? billDoc.total;
                             const newBalance = Math.max(0, currentBalance - b.amountApplied);

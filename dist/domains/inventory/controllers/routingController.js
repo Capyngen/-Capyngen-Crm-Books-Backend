@@ -5,19 +5,17 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.deleteRouting = exports.updateRouting = exports.createRouting = exports.getRoutingById = exports.getRoutings = void 0;
 const Routing_1 = __importDefault(require("../models/Routing"));
+const tenantFilter_1 = require("../../../core/utils/tenantFilter");
 function resolveOrgId(req) {
-    return req.org?._id?.toString() ||
-        req.headers?.['x-org-id'] ||
-        req.headers?.['x-company-id'] ||
-        req.body?.orgId ||
-        req.body?.companyId ||
-        '6aa797278d301b4735f1d322';
+    const orgId = (0, tenantFilter_1.resolveStrictOrgId)(req);
+    if (!orgId)
+        throw Object.assign(new Error('Unauthorized: Organization context is required'), { statusCode: 401 });
+    return orgId;
 }
 const getRoutings = async (req, res, next) => {
     try {
         const orgId = resolveOrgId(req);
-        const filter = orgId ? { $or: [{ orgId }, { companyId: orgId }] } : {};
-        const docs = await Routing_1.default.find(filter).sort({ createdAt: -1 });
+        const docs = await Routing_1.default.find((0, tenantFilter_1.buildTenantFilter)(orgId)).sort({ createdAt: -1 });
         res.status(200).json({ success: true, count: docs.length, data: docs });
     }
     catch (error) {
@@ -28,10 +26,7 @@ exports.getRoutings = getRoutings;
 const getRoutingById = async (req, res, next) => {
     try {
         const orgId = resolveOrgId(req);
-        const filter = { _id: req.params.id };
-        if (orgId)
-            filter.$or = [{ orgId }, { companyId: orgId }];
-        const doc = await Routing_1.default.findOne(filter);
+        const doc = await Routing_1.default.findOne((0, tenantFilter_1.scopedIdFilter)(String(req.params.id), orgId));
         if (!doc)
             return res.status(404).json({ success: false, message: 'Not found' });
         res.status(200).json({ success: true, data: doc });

@@ -35,7 +35,7 @@ var __importStar = (this && this.__importStar) || (function () {
 Object.defineProperty(exports, "__esModule", { value: true });
 const mongoose_1 = __importStar(require("mongoose"));
 const PayrollBatchSchema = new mongoose_1.Schema({
-    batchNumber: { type: String, required: true, unique: true },
+    batchNumber: { type: String, required: true },
     orgId: { type: String, required: true, index: true },
     companyId: { type: String, index: true },
     month: { type: Number, required: true },
@@ -64,5 +64,6 @@ const PayrollBatchSchema = new mongoose_1.Schema({
     processedBy: { type: String },
     approvedBy: { type: String }
 }, { timestamps: true });
+PayrollBatchSchema.index({ orgId: 1, batchNumber: 1 }, { unique: true });
 PayrollBatchSchema.index({ orgId: 1, month: 1, year: 1 }, { unique: true });
 exports.default = mongoose_1.default.models.PayrollBatch || mongoose_1.default.model('PayrollBatch', PayrollBatchSchema);

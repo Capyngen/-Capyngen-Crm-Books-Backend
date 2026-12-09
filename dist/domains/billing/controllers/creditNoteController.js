@@ -9,16 +9,20 @@ const context_1 = require("../../../context");
 const PostingEngine_1 = require("../../books/services/PostingEngine");
 const CreditNote_1 = __importDefault(require("../models/CreditNote"));
 const ApprovalWorkflowService_1 = require("../../../core/services/ApprovalWorkflowService");
+const tenantFilter_1 = require("../../../core/utils/tenantFilter");
 const createCreditNote = async (req, res, next) => {
     try {
         const { orgId, user, userId, userRole, roleId } = await ApprovalWorkflowService_1.ApprovalWorkflowService.resolveUserContext(req);
+        if (!orgId) {
+            return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+        }
         let creditNoteNumber = req.body.creditNoteNumber;
         if (!creditNoteNumber) {
-            let nextNum = (await CreditNote_1.default.countDocuments()) + 1;
+            let nextNum = (await CreditNote_1.default.countDocuments((0, tenantFilter_1.buildTenantFilter)(orgId))) + 1;
             let isUnique = false;
             while (!isUnique) {
                 creditNoteNumber = `CN-${String(nextNum).padStart(5, '0')}`;
-                const exists = await CreditNote_1.default.findOne({ creditNoteNumber, $or: [{ orgId }, { companyId: orgId }] });
+                const exists = await CreditNote_1.default.findOne({ creditNoteNumber, ...(0, tenantFilter_1.buildTenantFilter)(orgId) });
                 if (exists) {
                     nextNum++;
                 }
@@ -27,9 +31,9 @@ const createCreditNote = async (req, res, next) => {
                 }
             }
         }
-        // Inherit salesperson from Invoice if linked
+        // Inherit salesperson from Invoice if linked (tenant-scoped)
         if (req.body.invoiceId && !req.body.salesperson) {
-            const originalInvoice = await Invoice_1.default.findById(req.body.invoiceId).lean();
+            const originalInvoice = await Invoice_1.default.findOne((0, tenantFilter_1.scopedIdFilter)(String(req.body.invoiceId), orgId)).lean();
             if (originalInvoice && originalInvoice.salesperson) {
                 req.body.salesperson = originalInvoice.salesperson;
             }

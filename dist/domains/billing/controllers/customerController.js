@@ -1,4 +1,37 @@
 "use strict";
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
 var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
@@ -24,8 +57,8 @@ const createCustomer = async (req, res, next) => {
             createdBy: req.user?._id
         };
         const customer = await Customer_1.default.create(payload);
-        if (customer.openingBalance && customer.openingBalance > 0) {
-            const payloadEvent = { customerId: customer._id.toString(), companyId: orgId || 'SYSTEM', openingBalance: customer.openingBalance };
+        if (customer.openingBalance && customer.openingBalance > 0 && orgId) {
+            const payloadEvent = { customerId: customer._id.toString(), companyId: String(orgId), openingBalance: customer.openingBalance };
             await PostingEngine_1.PostingEngine.handleEvent('CUSTOMER_OPENING_BALANCE', payloadEvent);
         }
         res.status(201).json({ success: true, data: customer });
@@ -39,8 +72,57 @@ const tenantFilter_1 = require("../../../core/utils/tenantFilter");
 const getCustomers = async (req, res, next) => {
     try {
         const tenantFilter = (0, tenantFilter_1.buildTenantFilter)(req);
-        const customers = await Customer_1.default.find(tenantFilter).sort({ createdAt: -1 }).lean();
-        res.status(200).json({ success: true, count: customers.length, data: customers });
+        const [customers, openInvoices, payments, creditNotes] = await Promise.all([
+            Customer_1.default.find(tenantFilter).sort({ createdAt: -1 }).lean(),
+            Invoice_1.default.find({
+                ...tenantFilter,
+                status: { $nin: ['Draft', 'Void', 'Paid'] }
+            }).select('customer balanceDue total').lean(),
+            PaymentReceived_1.default.find(tenantFilter).select('customer amount amountUsed unusedAmount invoices').lean(),
+            CreditNote_1.default.find({ ...tenantFilter, status: { $nin: ['Draft', 'Void', 'Closed'] } }).select('customer remainingCredits total').lean()
+        ]);
+        const receivableMap = new Map();
+        for (const inv of openInvoices) {
+            const cId = String(inv.customer || '');
+            if (!cId)
+                continue;
+            const due = Number(inv.balanceDue ?? inv.total ?? 0);
+            if (due > 0)
+                receivableMap.set(cId, (receivableMap.get(cId) || 0) + due);
+        }
+        const creditMap = new Map();
+        for (const p of payments) {
+            const cId = String(p.customer || '');
+            if (!cId)
+                continue;
+            const used = p.amountUsed !== undefined
+                ? Number(p.amountUsed)
+                : (p.invoices || []).reduce((s, li) => s + Number(li.amountApplied || 0), 0);
+            const unused = Math.max(0, Number(p.amount || 0) - used);
+            if (unused > 0)
+                creditMap.set(cId, (creditMap.get(cId) || 0) + unused);
+        }
+        for (const cn of creditNotes) {
+            const cId = String(cn.customer || '');
+            if (!cId)
+                continue;
+            const rem = Number(cn.remainingCredits ?? cn.total ?? 0);
+            if (rem > 0)
+                creditMap.set(cId, (creditMap.get(cId) || 0) + rem);
+        }
+        const enriched = customers.map((c) => {
+            const cId = String(c._id);
+            const opening = Number(c.openingBalance || 0);
+            const outstanding = (receivableMap.get(cId) || 0) + opening;
+            const unusedCredits = creditMap.get(cId) || 0;
+            return {
+                ...c,
+                outstandingReceivable: outstanding,
+                receivables: outstanding,
+                unusedCredits
+            };
+        });
+        res.status(200).json({ success: true, count: enriched.length, data: enriched });
     }
     catch (error) {
         next(error);
@@ -68,7 +150,29 @@ const getCustomerById = async (req, res, next) => {
         if (!customer) {
             return res.status(404).json({ success: false, message: 'Customer not found' });
         }
-        res.status(200).json({ success: true, data: customer });
+        const cid = String(customer._id);
+        const [openInvoices, payments, creditNotes] = await Promise.all([
+            Invoice_1.default.find({ ...tenantFilter, customer: customer._id, status: { $nin: ['Draft', 'Void', 'Paid'] } }).select('balanceDue total').lean(),
+            PaymentReceived_1.default.find({ ...tenantFilter, customer: customer._id }).select('amount amountUsed invoices').lean(),
+            CreditNote_1.default.find({ ...tenantFilter, customer: customer._id, status: { $nin: ['Draft', 'Void', 'Closed'] } }).select('remainingCredits total').lean()
+        ]);
+        const invoiceDue = openInvoices.reduce((s, i) => s + Math.max(0, Number(i.balanceDue ?? i.total ?? 0)), 0);
+        const unusedPayments = payments.reduce((s, p) => {
+            const used = p.amountUsed !== undefined
+                ? Number(p.amountUsed)
+                : (p.invoices || []).reduce((acc, li) => acc + Number(li.amountApplied || 0), 0);
+            return s + Math.max(0, Number(p.amount || 0) - used);
+        }, 0);
+        const openCredits = creditNotes.reduce((s, cn) => s + Math.max(0, Number(cn.remainingCredits ?? cn.total ?? 0)), 0);
+        const outstanding = invoiceDue + Number(customer.openingBalance || 0);
+        const enriched = {
+            ...customer,
+            id: cid,
+            outstandingReceivable: outstanding,
+            receivables: outstanding,
+            unusedCredits: unusedPayments + openCredits
+        };
+        res.status(200).json({ success: true, data: enriched });
     }
     catch (error) {
         next(error);
@@ -513,11 +617,13 @@ const getCustomerCreditNotes = async (req, res, next) => {
 exports.getCustomerCreditNotes = getCustomerCreditNotes;
 const getCustomerPortalLink = async (req, res, next) => {
     try {
-        const customer = await (0, exports.findCustomerById)(String(req.params.id || ""));
+        const tenantFilter = (0, tenantFilter_1.buildTenantFilter)(req);
+        const customer = await (0, exports.findCustomerById)(String(req.params.id || ''), tenantFilter);
         if (!customer)
             return res.status(404).json({ success: false, message: 'Customer not found' });
-        const host = req.get('host') || 'localhost:5173';
-        const link = `http://${host}/portal/auth?token=cust_${customer._id}`;
+        const { CustomerPortalService } = await Promise.resolve().then(() => __importStar(require('../services/CustomerPortalService')));
+        const host = req.headers.origin || (req.get('host') ? `${req.protocol}://${req.get('host')}` : process.env.FRONTEND_URL || '');
+        const link = await CustomerPortalService.generateSecurePortalLink(customer._id.toString(), tenantFilter, host);
         res.status(200).json({ success: true, link, url: link });
     }
     catch (error) {

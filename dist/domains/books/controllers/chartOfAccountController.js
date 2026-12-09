@@ -2,9 +2,10 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.deleteAccount = exports.updateAccount = exports.createAccount = exports.getAccountById = exports.getAccounts = void 0;
 const ChartOfAccount_1 = require("../models/ChartOfAccount");
+const tenantFilter_1 = require("../../../core/utils/tenantFilter");
 const getAccounts = async (req, res) => {
     try {
-        const accounts = await ChartOfAccount_1.ChartOfAccount.find().sort({ createdAt: -1 });
+        const accounts = await ChartOfAccount_1.ChartOfAccount.find((0, tenantFilter_1.buildTenantFilter)(req)).sort({ createdAt: -1 });
         res.json(accounts);
     }
     catch (error) {
@@ -14,7 +15,7 @@ const getAccounts = async (req, res) => {
 exports.getAccounts = getAccounts;
 const getAccountById = async (req, res) => {
     try {
-        const account = await ChartOfAccount_1.ChartOfAccount.findById(req.params.id);
+        const account = await ChartOfAccount_1.ChartOfAccount.findOne((0, tenantFilter_1.scopedIdFilter)(String(req.params.id), req));
         if (!account)
             return res.status(404).json({ message: 'Not found' });
         res.json(account);
@@ -26,7 +27,14 @@ const getAccountById = async (req, res) => {
 exports.getAccountById = getAccountById;
 const createAccount = async (req, res) => {
     try {
-        const account = new ChartOfAccount_1.ChartOfAccount(req.body);
+        const orgId = (0, tenantFilter_1.resolveStrictOrgId)(req);
+        if (!orgId)
+            return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+        const account = new ChartOfAccount_1.ChartOfAccount({
+            ...req.body,
+            orgId,
+            companyId: orgId,
+        });
         const saved = await account.save();
         res.status(201).json(saved);
     }
@@ -37,7 +45,7 @@ const createAccount = async (req, res) => {
 exports.createAccount = createAccount;
 const updateAccount = async (req, res) => {
     try {
-        const updated = await ChartOfAccount_1.ChartOfAccount.findByIdAndUpdate(req.params.id, req.body, { new: true });
+        const updated = await ChartOfAccount_1.ChartOfAccount.findOneAndUpdate((0, tenantFilter_1.scopedIdFilter)(String(req.params.id), req), req.body, { new: true });
         if (!updated)
             return res.status(404).json({ message: 'Not found' });
         res.json(updated);
@@ -49,7 +57,7 @@ const updateAccount = async (req, res) => {
 exports.updateAccount = updateAccount;
 const deleteAccount = async (req, res) => {
     try {
-        const deleted = await ChartOfAccount_1.ChartOfAccount.findByIdAndDelete(req.params.id);
+        const deleted = await ChartOfAccount_1.ChartOfAccount.findOneAndDelete((0, tenantFilter_1.scopedIdFilter)(String(req.params.id), req));
         if (!deleted)
             return res.status(404).json({ message: 'Not found' });
         res.json({ message: 'Deleted' });

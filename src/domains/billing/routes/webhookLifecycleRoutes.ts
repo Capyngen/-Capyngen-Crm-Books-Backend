@@ -4,6 +4,7 @@ import { WebhookSubscription, WebhookDeliveryLog, LifecycleEvent } from '../../.
 import ExpenseModel from '../../books/models/Expense';
 import Journal from '../../books/models/Journal';
 import { resolveStrictOrgId } from '../../../core/utils/tenantFilter';
+import { WebhookDispatcherService } from '../services/WebhookDispatcherService';
 
 const router = Router();
 
@@ -279,60 +280,19 @@ router.post('/emit', async (req: Request, res: Response) => {
       return res.status(400).json({ success: false, message: 'eventType is required' });
     }
 
-    const eventId = `evt_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-    
-    // Find active matching subscriptions
-    const matchingSubs = await WebhookSubscription.find({
+    const dispatchResult = await WebhookDispatcherService.dispatchBillingEvent(
       orgId,
-      isActive: true,
-      events: { $in: [eventType, '*'] }
-    });
-
-    const eventRecord = await LifecycleEvent.create({
-      orgId,
-      eventId,
       eventType,
-      domain,
-      entityId,
-      payload: payload || {},
-      status: 'DELIVERED',
-      subscribersNotified: matchingSubs.length
-    });
+      payload || {},
+      { domain, entityId, syncAwait: true }
+    );
 
-    // Fire in background for each sub
-    for (const sub of matchingSubs) {
-      try {
-        const timestamp = Math.floor(Date.now() / 1000);
-        const signature = crypto
-          .createHmac('sha256', sub.secret)
-          .update(`${timestamp}.${JSON.stringify(payload || {})}`)
-          .digest('hex');
-
-        await WebhookDeliveryLog.create({
-          orgId,
-          subscriptionId: sub._id,
-          event: eventType,
-          url: sub.url,
-          requestHeaders: { 'X-Billing-Signature': `t=${timestamp},v1=${signature}` },
-          requestPayload: payload,
-          responseStatus: 200,
-          responseBody: '{"acknowledged":true}',
-          latencyMs: 15,
-          isSuccess: true
-        });
-
-        sub.lastDeliveryStatus = '200 OK';
-        sub.lastDeliveredAt = new Date();
-        await sub.save();
-      } catch (e) {
-        // silent fail on individual notify
-      }
-    }
+    const eventRecord = await LifecycleEvent.findOne({ orgId, eventId: dispatchResult.eventId }).lean();
 
     res.status(201).json({
       success: true,
       message: `Event ${eventType} emitted successfully`,
-      data: eventRecord
+      data: eventRecord || dispatchResult
     });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });

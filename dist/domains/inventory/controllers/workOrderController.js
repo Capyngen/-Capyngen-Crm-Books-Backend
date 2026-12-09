@@ -9,12 +9,13 @@ const Item_1 = __importDefault(require("../models/Item"));
 const InventoryBOMService_1 = require("../services/InventoryBOMService");
 const ChartOfAccount_1 = require("../../books/models/ChartOfAccount");
 const ledgerService_1 = require("../../books/services/ledgerService");
-const context_1 = require("../../../context");
+const tenantFilter_1 = require("../../../core/utils/tenantFilter");
 const getWorkOrders = async (req, res, next) => {
     try {
-        const orgId = req.org?._id?.toString() || context_1.requestContext.getStore()?.orgId || (req.body?.orgId || req.headers?.['x-org-id'] || '6aa797278d301b4735f1d322');
-        const filter = orgId ? { $or: [{ companyId: orgId }, { orgId }] } : {};
-        const docs = await WorkOrder_1.default.find(filter)
+        const orgId = (0, tenantFilter_1.resolveStrictOrgId)(req);
+        if (!orgId)
+            return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+        const docs = await WorkOrder_1.default.find((0, tenantFilter_1.buildTenantFilter)(orgId))
             .populate('itemId', 'name sku unit purchaseRate salesRate')
             .populate('routingId', 'name')
             .populate('targetWarehouseId', 'name code')
@@ -29,11 +30,10 @@ const getWorkOrders = async (req, res, next) => {
 exports.getWorkOrders = getWorkOrders;
 const getWorkOrderById = async (req, res, next) => {
     try {
-        const orgId = req.org?._id?.toString() || context_1.requestContext.getStore()?.orgId || (req.body?.orgId || req.headers?.['x-org-id'] || '6aa797278d301b4735f1d322');
-        const filter = { _id: req.params.id };
-        if (orgId)
-            filter.$or = [{ companyId: orgId }, { orgId }];
-        const doc = await WorkOrder_1.default.findOne(filter)
+        const orgId = (0, tenantFilter_1.resolveStrictOrgId)(req);
+        if (!orgId)
+            return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+        const doc = await WorkOrder_1.default.findOne((0, tenantFilter_1.scopedIdFilter)(String(req.params.id), orgId))
             .populate('itemId', 'name sku unit purchaseRate salesRate bom')
             .populate('routingId', 'name operations')
             .populate('targetWarehouseId', 'name code')
@@ -49,10 +49,12 @@ const getWorkOrderById = async (req, res, next) => {
 exports.getWorkOrderById = getWorkOrderById;
 const createWorkOrder = async (req, res, next) => {
     try {
-        const orgId = req.org?._id?.toString() || context_1.requestContext.getStore()?.orgId || (req.body?.orgId || req.headers?.['x-org-id'] || '6aa797278d301b4735f1d322');
+        const orgId = (0, tenantFilter_1.resolveStrictOrgId)(req);
+        if (!orgId)
+            return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
         let workOrderNumber = req.body.workOrderNumber;
         if (!workOrderNumber) {
-            const count = await WorkOrder_1.default.countDocuments({ $or: [{ orgId }, { companyId: orgId }] });
+            const count = await WorkOrder_1.default.countDocuments((0, tenantFilter_1.buildTenantFilter)(orgId));
             workOrderNumber = `WO-${String(count + 1).padStart(5, '0')}`;
         }
         const payload = {
@@ -71,11 +73,10 @@ const createWorkOrder = async (req, res, next) => {
 exports.createWorkOrder = createWorkOrder;
 const updateWorkOrder = async (req, res, next) => {
     try {
-        const orgId = req.org?._id?.toString() || context_1.requestContext.getStore()?.orgId || (req.body?.orgId || req.headers?.['x-org-id'] || '6aa797278d301b4735f1d322');
-        const filter = { _id: req.params.id };
-        if (orgId)
-            filter.$or = [{ companyId: orgId }, { orgId }];
-        const doc = await WorkOrder_1.default.findOneAndUpdate(filter, req.body, { new: true, runValidators: true });
+        const orgId = (0, tenantFilter_1.resolveStrictOrgId)(req);
+        if (!orgId)
+            return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+        const doc = await WorkOrder_1.default.findOneAndUpdate((0, tenantFilter_1.scopedIdFilter)(String(req.params.id), orgId), { ...req.body, orgId, companyId: orgId }, { new: true, runValidators: true });
         if (!doc)
             return res.status(404).json({ success: false, message: 'Work Order not found' });
         res.status(200).json({ success: true, data: doc });
@@ -87,11 +88,10 @@ const updateWorkOrder = async (req, res, next) => {
 exports.updateWorkOrder = updateWorkOrder;
 const deleteWorkOrder = async (req, res, next) => {
     try {
-        const orgId = req.org?._id?.toString() || context_1.requestContext.getStore()?.orgId || (req.body?.orgId || req.headers?.['x-org-id'] || '6aa797278d301b4735f1d322');
-        const filter = { _id: req.params.id };
-        if (orgId)
-            filter.$or = [{ companyId: orgId }, { orgId }];
-        const doc = await WorkOrder_1.default.findOneAndDelete(filter);
+        const orgId = (0, tenantFilter_1.resolveStrictOrgId)(req);
+        if (!orgId)
+            return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+        const doc = await WorkOrder_1.default.findOneAndDelete((0, tenantFilter_1.scopedIdFilter)(String(req.params.id), orgId));
         if (!doc)
             return res.status(404).json({ success: false, message: 'Work Order not found' });
         res.status(200).json({ success: true, data: {} });
@@ -105,11 +105,10 @@ exports.deleteWorkOrder = deleteWorkOrder;
 // @route   POST /api/v1/books/inventory/work-orders/:id/complete
 const completeWorkOrder = async (req, res, next) => {
     try {
-        const orgId = req.org?._id?.toString() || context_1.requestContext.getStore()?.orgId || 'default-org';
-        const filter = { _id: req.params.id };
-        if (orgId)
-            filter.$or = [{ companyId: orgId }, { orgId }];
-        const order = await WorkOrder_1.default.findOne(filter);
+        const orgId = (0, tenantFilter_1.resolveStrictOrgId)(req);
+        if (!orgId)
+            return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+        const order = await WorkOrder_1.default.findOne((0, tenantFilter_1.scopedIdFilter)(String(req.params.id), orgId));
         if (!order)
             return res.status(404).json({ success: false, message: 'Work Order not found' });
         if (order.status === 'Completed') {

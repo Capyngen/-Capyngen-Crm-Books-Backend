@@ -8,16 +8,16 @@ const Document_1 = __importDefault(require("../models/Document"));
 const Expense_1 = __importDefault(require("../models/Expense"));
 const Bill_1 = __importDefault(require("../../inventory/models/Bill"));
 const Invoice_1 = __importDefault(require("../../billing/models/Invoice"));
+const tenantFilter_1 = require("../../../core/utils/tenantFilter");
 const getDocuments = async (req, res) => {
     try {
-        const orgId = req.org?._id;
-        const tenantFilter = orgId ? { $or: [{ orgId }, { companyId: orgId }] } : {};
+        const tenantFilter = (0, tenantFilter_1.buildTenantFilter)(req);
         const moduleType = req.query.module ||
             (req.baseUrl.includes('billing') ? 'billing' : req.baseUrl.includes('inventory') ? 'inventory' : 'books');
         const moduleQuery = moduleType === 'books'
             ? { $or: [{ module: 'books' }, { module: { $exists: false } }] }
             : { module: moduleType };
-        const docs = await Document_1.default.find({ ...tenantFilter, ...moduleQuery }).sort({ createdAt: -1 }).lean();
+        const docs = await Document_1.default.find({ $and: [tenantFilter, moduleQuery] }).sort({ createdAt: -1 }).lean();
         const existingNames = new Set(docs.map((d) => d.name));
         const autoSyncedDocs = [];
         let standardFolders = ['All Documents', 'Inbox', 'Bills', 'Receipts', 'Expenses', 'Bank Statements', 'Contracts'];
@@ -32,8 +32,10 @@ const getDocuments = async (req, res) => {
             ];
             try {
                 const invoices = await Invoice_1.default.find({
-                    ...tenantFilter,
-                    $or: [{ attachments: { $exists: true, $ne: [] } }, { fileUrl: { $exists: true, $ne: '' } }]
+                    $and: [
+                        tenantFilter,
+                        { $or: [{ attachments: { $exists: true, $ne: [] } }, { fileUrl: { $exists: true, $ne: '' } }] }
+                    ]
                 }).lean();
                 invoices.forEach((inv) => {
                     const atts = Array.isArray(inv.attachments) ? inv.attachments : (inv.fileUrl ? [inv.fileUrl] : []);
@@ -75,8 +77,8 @@ const getDocuments = async (req, res) => {
             // Books
             try {
                 const [bills, expenses] = await Promise.all([
-                    Bill_1.default.find({ ...tenantFilter, $or: [{ attachments: { $exists: true, $ne: [] } }, { receiptUrl: { $exists: true, $ne: '' } }] }).lean(),
-                    Expense_1.default.find({ ...tenantFilter, receiptUrl: { $exists: true, $ne: '' } }).lean()
+                    Bill_1.default.find({ $and: [tenantFilter, { $or: [{ attachments: { $exists: true, $ne: [] } }, { receiptUrl: { $exists: true, $ne: '' } }] }] }).lean(),
+                    Expense_1.default.find({ $and: [tenantFilter, { receiptUrl: { $exists: true, $ne: '' } }] }).lean()
                 ]);
                 bills.forEach((b) => {
                     const atts = Array.isArray(b.attachments) ? b.attachments : (b.receiptUrl ? [b.receiptUrl] : []);

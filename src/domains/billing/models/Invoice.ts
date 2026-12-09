@@ -3,7 +3,7 @@ import './Customer';
 import '../../inventory/models/Item';
 
 export interface IInvoiceItem {
-  item: mongoose.Types.ObjectId;
+  item?: mongoose.Types.ObjectId;
   description?: string;
   quantity: number;
   rate: number;
@@ -58,7 +58,9 @@ export interface IInvoice extends Document {
   notes?: string;
   terms?: string;
   createdBy: string;
-  source?: 'books' | 'billing' | 'inventory' | 'pos' | 'system';
+  source?: 'books' | 'billing' | 'inventory' | 'pos' | 'crm' | 'system';
+  crmClientId?: string;
+  crmDealId?: string;
   // Enterprise Features
   invoiceType?: 'Standard' | 'Proforma' | 'Retainer' | 'Consolidated';
   milestoneId?: mongoose.Types.ObjectId;
@@ -66,7 +68,7 @@ export interface IInvoice extends Document {
 }
 
 const InvoiceItemSchema = new Schema<IInvoiceItem>({
-  item: { type: Schema.Types.ObjectId, ref: 'Product', required: true },
+  item: { type: Schema.Types.ObjectId, ref: 'Product', required: false },
   description: { type: String },
   quantity: { type: Number, required: true, default: 1 },
   rate: { type: Number, required: true, default: 0 },
@@ -134,7 +136,9 @@ const InvoiceSchema = new Schema<IInvoice>({
   notes: { type: String },
   terms: { type: String },
   createdBy: { type: String, default: 'system' },
-  source: { type: String, enum: ['books', 'billing', 'inventory', 'pos', 'system'], default: 'books', index: true },
+  source: { type: String, enum: ['books', 'billing', 'inventory', 'pos', 'crm', 'system'], default: 'books', index: true },
+  crmClientId: { type: String, index: true },
+  crmDealId: { type: String, index: true },
   invoiceType: { type: String, enum: ['Standard', 'Proforma', 'Retainer', 'Consolidated'], default: 'Standard' },
   milestoneId: { type: Schema.Types.ObjectId, ref: 'ProjectMilestone' },
   consolidatedFrom: [{ type: Schema.Types.ObjectId, ref: 'Invoice' }]

@@ -18,15 +18,18 @@ eventBus_1.eventBus.on(eventBus_1.EVENTS.DELIVERY_CHALLAN_CREATED, async (payloa
         }
     }
 });
-// When a Vendor Bill is created, stock enters the warehouse
+// When a direct Vendor Bill (not converted from a PO) is created, stock enters the warehouse
 eventBus_1.eventBus.on(eventBus_1.EVENTS.BILL_CREATED, async (payload) => {
     const { bill } = payload;
-    if (!bill.items)
+    if (!bill || bill.purchaseOrderId)
         return;
-    for (const line of bill.items) {
-        if (line.item) {
-            await Item_1.default.findByIdAndUpdate(line.item, {
-                $inc: { currentStock: line.quantity }
+    const lines = bill.items || bill.lineItems || [];
+    for (const line of lines) {
+        const itemId = line.item || line.itemId;
+        const qty = Number(line.quantity || 0);
+        if (itemId && qty > 0) {
+            await Item_1.default.findByIdAndUpdate(itemId, {
+                $inc: { currentStock: qty, stockOnHand: qty, stock: qty, stockQuantity: qty }
             });
         }
     }

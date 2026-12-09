@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import ERPConfig from '../core/models/ERPConfig';
 import { EnterpriseV3MasterService } from '../core/services/EnterpriseV3MasterService';
+import { PlanQuotaService } from '../core/services/PlanQuotaService';
 import { resolveStrictOrgId } from '../core/utils/tenantFilter';
 
 const router = Router();
@@ -163,6 +164,17 @@ router.post('/ground/exception', async (req: Request, res: Response) => {
     res.json({ success: true, data: result });
   } catch (error: any) {
     res.status(400).json({ success: false, message: error.message });
+  }
+});
+
+// 11. Live Dynamic Plan Quotas & Resource Usage
+router.get('/plan-quotas', async (req: Request, res: Response) => {
+  try {
+    const orgId = getOrgId(req);
+    const summary = await PlanQuotaService.getQuotaSummary(orgId);
+    res.json({ success: true, data: summary });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
   }
 });
 

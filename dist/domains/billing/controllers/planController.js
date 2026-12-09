@@ -4,7 +4,6 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.deletePlan = exports.updatePlan = exports.createPlan = exports.getPlanById = exports.getPlans = void 0;
-const context_1 = require("../../../context");
 const Plan_1 = __importDefault(require("../models/Plan"));
 const tenantFilter_1 = require("../../../core/utils/tenantFilter");
 const getPlans = async (req, res) => {
@@ -20,11 +19,7 @@ const getPlans = async (req, res) => {
 exports.getPlans = getPlans;
 const getPlanById = async (req, res) => {
     try {
-        const tenantFilter = (0, tenantFilter_1.buildTenantFilter)(req);
-        let plan = await Plan_1.default.findOne({ _id: req.params.id, ...tenantFilter }).lean();
-        if (!plan) {
-            plan = await Plan_1.default.findById(req.params.id).lean();
-        }
+        const plan = await Plan_1.default.findOne((0, tenantFilter_1.scopedIdFilter)(String(req.params.id), req)).lean();
         if (!plan)
             return res.status(404).json({ success: false, message: 'Plan not found' });
         res.status(200).json({ success: true, data: plan });
@@ -36,7 +31,15 @@ const getPlanById = async (req, res) => {
 exports.getPlanById = getPlanById;
 const createPlan = async (req, res) => {
     try {
-        const payload = { ...req.body };
+        const orgId = (0, tenantFilter_1.resolveStrictOrgId)(req);
+        if (!orgId) {
+            return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
+        }
+        const payload = {
+            ...req.body,
+            orgId,
+            companyId: orgId,
+        };
         const plan = new Plan_1.default(payload);
         await plan.save();
         res.status(201).json({ success: true, data: plan });
@@ -48,7 +51,7 @@ const createPlan = async (req, res) => {
 exports.createPlan = createPlan;
 const updatePlan = async (req, res) => {
     try {
-        const plan = await Plan_1.default.findOneAndUpdate({ _id: req.params.id, companyId: req.org?._id || context_1.requestContext.getStore()?.orgId || { $exists: true } }, req.body, { new: true, runValidators: true });
+        const plan = await Plan_1.default.findOneAndUpdate((0, tenantFilter_1.scopedIdFilter)(String(req.params.id), req), req.body, { new: true, runValidators: true });
         if (!plan)
             return res.status(404).json({ success: false, message: 'Plan not found' });
         res.status(200).json({ success: true, data: plan });
@@ -60,7 +63,7 @@ const updatePlan = async (req, res) => {
 exports.updatePlan = updatePlan;
 const deletePlan = async (req, res) => {
     try {
-        const plan = await Plan_1.default.findOneAndDelete({ _id: req.params.id, companyId: req.org?._id || context_1.requestContext.getStore()?.orgId || { $exists: true } });
+        const plan = await Plan_1.default.findOneAndDelete((0, tenantFilter_1.scopedIdFilter)(String(req.params.id), req));
         if (!plan)
             return res.status(404).json({ success: false, message: 'Plan not found' });
         res.status(200).json({ success: true, data: {} });

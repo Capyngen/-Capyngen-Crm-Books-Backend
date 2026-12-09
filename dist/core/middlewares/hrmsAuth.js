@@ -3,9 +3,18 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.requireFeature = exports.requireBooksSubscription = exports.verifyCapyngenToken = void 0;
+exports.requireFeature = exports.requireBooksSubscription = exports.verifyCapyngenToken = exports.getJwtSecret = void 0;
 const jsonwebtoken_1 = __importDefault(require("jsonwebtoken"));
 const mongoose_1 = __importDefault(require("mongoose"));
+const context_1 = require("../../context");
+const getJwtSecret = () => {
+    const secret = process.env.ACCESS_TOKEN_SECRET;
+    if (!secret) {
+        throw new Error('Server configuration error: ACCESS_TOKEN_SECRET environment variable is required.');
+    }
+    return secret;
+};
+exports.getJwtSecret = getJwtSecret;
 const verifyCapyngenToken = async (req, res, next) => {
     try {
         let token = '';
@@ -24,10 +33,9 @@ const verifyCapyngenToken = async (req, res, next) => {
         if (!token) {
             return res.status(401).json({ success: false, message: 'Access Denied: Missing Capyngen Token' });
         }
-        const secret = process.env.ACCESS_TOKEN_SECRET || 'esdjAF8ZphD/gj14SlF35Ej97NL/C5PIQphWvzKYLzsX8l2QEMs1PQAXPTsugLIO';
+        const secret = (0, exports.getJwtSecret)();
         const decoded = jsonwebtoken_1.default.verify(token, secret);
         // Fetch Employee from HRMS collection (Cross-collection read)
-        // Since we are connected to hrms_crm DB, 'employees' collection exists.
         let employeeDoc = null;
         if (mongoose_1.default.isValidObjectId(decoded._id || decoded.id)) {
             employeeDoc = await mongoose_1.default.connection.collection('employees').findOne({
@@ -52,21 +60,25 @@ const verifyCapyngenToken = async (req, res, next) => {
         if (!employeeDoc) {
             return res.status(401).json({ success: false, message: 'User not found in Capyngen Ecosystem' });
         }
-        // ADAPTER PATTERN: Inject HRMS identity into Books legacy variables
-        // Books logic relies on (req as any).user._id and (req as any).org._id
         req.user = {
             _id: employeeDoc._id.toString(),
-            role: employeeDoc.role || decoded.role || 'Admin',
+            role: employeeDoc.role || decoded.role || 'Employee',
             email: employeeDoc.email || decoded.email,
-            designation: employeeDoc.designation ? employeeDoc.designation.toString() : undefined
+            designation: employeeDoc.designation ? employeeDoc.designation.toString() : undefined,
+            isWorkspaceOwner: Boolean(employeeDoc.isWorkspaceOwner || decoded.isWorkspaceOwner),
         };
-        const resolvedCompanyId = (employeeDoc.companyId || employeeDoc.orgId || decoded.companyId || decoded.orgId || '').toString();
+        const resolvedCompanyId = (employeeDoc.companyId ||
+            employeeDoc.orgId ||
+            decoded.companyId ||
+            decoded.orgId ||
+            '').toString();
+        if (!resolvedCompanyId) {
+            return res.status(401).json({ success: false, message: 'Missing Organization context for authenticated user' });
+        }
         req.org = {
             _id: resolvedCompanyId
         };
-        // Multi-tenant Subdomain Isolation Enforcement:
-        // If request originates from a tenant subdomain (e.g. honda.books.orinite.com),
-        // ensure the authenticated token strictly belongs to that tenant!
+        // Multi-tenant Subdomain Isolation Enforcement
         let requestSubdomain = req.headers['x-subdomain'] || '';
         if (!requestSubdomain) {
             const origin = req.headers.origin || req.headers.referer || '';
@@ -78,7 +90,7 @@ const verifyCapyngenToken = async (req, res, next) => {
                         requestSubdomain = parts[0];
                     }
                 }
-                catch (e) { }
+                catch { }
             }
         }
         if (!requestSubdomain && req.headers.host) {
@@ -89,8 +101,9 @@ const verifyCapyngenToken = async (req, res, next) => {
             }
         }
         if (requestSubdomain) {
+            const cleanSub = requestSubdomain.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
             const targetTenant = await mongoose_1.default.connection.collection('companyprofiles').findOne({
-                subdomain: { $regex: new RegExp(`^${requestSubdomain}$`, 'i') }
+                subdomain: { $regex: new RegExp(`^${cleanSub}$`, 'i') }
             });
             if (targetTenant && targetTenant._id.toString() !== resolvedCompanyId) {
                 return res.status(403).json({
@@ -99,10 +112,17 @@ const verifyCapyngenToken = async (req, res, next) => {
                 });
             }
         }
-        next();
+        // Bind orgId & userId into AsyncLocalStorage even for routes without loadRbacContext
+        const existingCtx = context_1.requestContext.getStore();
+        if (existingCtx) {
+            existingCtx.orgId = resolvedCompanyId;
+            existingCtx.userId = req.user._id;
+            return next();
+        }
+        return context_1.requestContext.run({ orgId: resolvedCompanyId, userId: req.user._id }, next);
     }
     catch (err) {
-        console.error("HRMS Auth Error:", err);
+        console.error('HRMS Auth Error:', err);
         return res.status(401).json({ success: false, message: 'Invalid or Expired Capyngen Session' });
     }
 };
@@ -121,17 +141,22 @@ const requireBooksSubscription = async (req, res, next) => {
         return next();
     }
     catch (err) {
-        console.error("Subscription Check Error:", err);
+        console.error('Subscription Check Error:', err);
         return res.status(500).json({ success: false, message: 'Subscription verification failed' });
     }
 };
 exports.requireBooksSubscription = requireBooksSubscription;
 const FEATURE_KEY_EQUIVALENTS = {
-    'accounts-items-directory': ['accounts-items-list', 'accounts-items-directory'],
-    'accounts-items-list': ['accounts-items-list', 'accounts-items-directory'],
-    'accounts-items-inventory-adjustments': ['accounts-inventory-adjustments', 'accounts-inventory-inventory-adjustments', 'accounts-items-inventory-adjustments'],
-    'accounts-inventory-inventory-adjustments': ['accounts-inventory-adjustments', 'accounts-inventory-inventory-adjustments', 'accounts-items-inventory-adjustments'],
-    'accounts-inventory-adjustments': ['accounts-inventory-adjustments', 'accounts-inventory-inventory-adjustments', 'accounts-items-inventory-adjustments'],
+    'accounts-items-directory': ['accounts-items-list', 'accounts-items-directory', 'inventory-items-list'],
+    'accounts-items-list': ['accounts-items-list', 'accounts-items-directory', 'inventory-items-list'],
+    'accounts-items-inventory-adjustments': ['accounts-inventory-adjustments', 'accounts-inventory-inventory-adjustments', 'accounts-items-inventory-adjustments', 'inventory-ops-adjustments'],
+    'accounts-inventory-inventory-adjustments': ['accounts-inventory-adjustments', 'accounts-inventory-inventory-adjustments', 'accounts-items-inventory-adjustments', 'inventory-ops-adjustments'],
+    'accounts-inventory-adjustments': ['accounts-inventory-adjustments', 'accounts-inventory-inventory-adjustments', 'accounts-items-inventory-adjustments', 'inventory-ops-adjustments'],
+    'accounts-sales-customers': ['accounts-sales-customers', 'inventory-fulfillment-customers', 'billing-customers', 'billing-sales-customers'],
+    'accounts-sales-sales-orders': ['accounts-sales-sales-orders', 'inventory-fulfillment-sales-orders'],
+    'accounts-sales-delivery-challans': ['accounts-sales-delivery-challans', 'inventory-fulfillment-delivery-challans'],
+    'accounts-purchases-vendors': ['accounts-purchases-vendors', 'inventory-procurement-vendors'],
+    'accounts-purchases-purchase-orders': ['accounts-purchases-purchase-orders', 'inventory-procurement-purchase-orders'],
     'billing-sales-customers': ['billing-customers', 'billing-sales-customers'],
     'billing-customers': ['billing-customers', 'billing-sales-customers'],
     'billing-payments-payments-received': ['billing-payments-received', 'billing-payments-payments-received'],
@@ -147,8 +172,13 @@ const requireFeature = (requiredFeature) => {
             if (process.env.NODE_ENV === 'development')
                 return next();
             const candidates = FEATURE_KEY_EQUIVALENTS[requiredFeature] || [requiredFeature];
+            // Enforce subscription lock first
+            const tenant = req.tenant;
+            if (tenant?.subscription?.locked) {
+                return res.status(403).json({ success: false, message: 'Workspace subscription is locked' });
+            }
             // Check live Entitlements attached by requireEntitlement middleware first
-            const tenantFeatures = req.tenant?.features || [];
+            const tenantFeatures = tenant?.features || [];
             if (tenantFeatures.length > 0) {
                 if (tenantFeatures.includes('*') ||
                     tenantFeatures.includes('all') ||
@@ -161,7 +191,6 @@ const requireFeature = (requiredFeature) => {
                 return res.status(401).json({ success: false, message: 'Missing Organization context' });
             const user = req.user;
             const role = (user?.role || '').toLowerCase();
-            // Bypass feature-key restrictions for Admin, Owner, SuperAdmin, HR Admin
             if (['admin', 'owner', 'superadmin', 'super_admin', 'hradmin', 'hr_admin'].includes(role)) {
                 return next();
             }
@@ -169,7 +198,6 @@ const requireFeature = (requiredFeature) => {
             const company = await mongoose_1.default.connection.collection('companyprofiles').findOne({
                 $or: [{ _id: orgObjectId }, { _id: orgId.toString() }]
             });
-            // If company is Enterprise tier or platform, automatically grant full feature access
             if (company && ((company.platformType && company.platformType.toLowerCase().includes('enterprise')) ||
                 (company.tier && company.tier.toLowerCase().includes('enterprise')))) {
                 return next();
@@ -193,18 +221,8 @@ const requireFeature = (requiredFeature) => {
                     ]
                 });
             }
-            if (!subscription) {
-                // If company is active, gracefully fallback instead of crashing business
-                if (company && (company.accountStatus === 'Active' || company.status === 'Active')) {
-                    return next();
-                }
-                return res.status(403).json({ success: false, message: 'No active subscription found. Please subscribe to a plan.' });
-            }
             if (!subscription || !subscription.planId) {
-                if (company && (company.accountStatus === 'Active' || company.status === 'Active')) {
-                    return next();
-                }
-                return res.status(403).json({ success: false, message: 'Invalid subscription plan.' });
+                return res.status(403).json({ success: false, message: 'No active subscription found. Please subscribe to a plan.' });
             }
             const planId = mongoose_1.default.Types.ObjectId.isValid(subscription.planId)
                 ? new mongoose_1.default.Types.ObjectId(subscription.planId)
@@ -213,12 +231,8 @@ const requireFeature = (requiredFeature) => {
                 $or: [{ _id: planId }, { _id: subscription.planId.toString() }]
             });
             if (!plan) {
-                if (company && (company.accountStatus === 'Active' || company.status === 'Active')) {
-                    return next();
-                }
                 return res.status(403).json({ success: false, message: 'Plan details not found.' });
             }
-            // Enterprise plan includes all features
             if (plan.name && plan.name.toLowerCase().includes('enterprise')) {
                 return next();
             }
@@ -228,11 +242,11 @@ const requireFeature = (requiredFeature) => {
             }
             return res.status(403).json({
                 success: false,
-                message: `Upgrade Required: Your active plan does not include access to this feature.`
+                message: 'Upgrade Required: Your active plan does not include access to this feature.'
             });
         }
         catch (err) {
-            console.error("Feature Check Error:", err);
+            console.error('Feature Check Error:', err);
             return res.status(500).json({ success: false, message: 'Feature verification failed' });
         }
     };

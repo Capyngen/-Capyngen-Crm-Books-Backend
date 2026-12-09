@@ -23,6 +23,8 @@ import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
 import { errorHandler } from './core/middlewares/errorHandler';
 import { apiContract } from './core/middlewares/apiContract';
+import { PlanQuotaService } from './core/services/PlanQuotaService';
+import { dynamicPlanQuotaInterceptor } from './core/middlewares/planQuotaMiddleware';
 import orgRoutes from './domains/core/routes/orgRoutes';
 import rbacRoutes from './domains/core/routes/rbacRoutes';
 import approvalRoutes from './domains/core/routes/approvalRoutes';
@@ -143,7 +145,12 @@ app.use(cors({
     'Origin',
     'Cache-Control',
     'Pragma',
-    'Expires'
+    'Expires',
+    'X-CRM-Event',
+    'X-CRM-Org',
+    'X-CRM-Timestamp',
+    'X-CRM-Signature',
+    'Idempotency-Key'
   ],
   exposedHeaders: ['Set-Cookie'],
   optionsSuccessStatus: 200
@@ -592,9 +599,15 @@ app.get(['/api/v1/books/me', '/v1/books/me'], verifyCapyngenToken, async (req: a
             console.warn('[Entitlements] /books/me fallback to DB plan:', entErr?.message || entErr);
         }
 
+        let planQuota = { planName: plan?.name || 'Current Plan', quotas: [] as any[] };
+        try {
+            planQuota = await PlanQuotaService.getQuotaSummary(String(orgId));
+        } catch {}
+
         const dataObj = {
             subscription: subscription || null,
             plan: plan || null,
+            planQuota,
             role: req.user?.role || 'Employee',
             company: company ? {
                 _id: company._id.toString(),
@@ -617,7 +630,11 @@ app.get(['/api/v1/books/me', '/v1/books/me'], verifyCapyngenToken, async (req: a
 });
 
 app.use(requestContextMiddleware);
-app.use(express.json());
+app.use(express.json({
+  verify: (req: any, _res, buf) => {
+    req.rawBody = buf.toString('utf8');
+  }
+}));
 app.use(apiContract);
 
 // Auto-detect Domain Source (Books, Billing, Inventory) for Cross-Product Data Integrity
@@ -644,12 +661,12 @@ app.use((req, res, next) => {
 
 // Core public/authentication and context-backed organization/RBAC routes.
 app.use('/api/v1/organizations', verifyCapyngenToken, loadRbacContext, orgRoutes);
-app.use('/api/v1/rbac', verifyCapyngenToken, loadRbacContext, rbacRoutes);
+app.use('/api/v1/rbac', verifyCapyngenToken, loadRbacContext, dynamicPlanQuotaInterceptor, rbacRoutes);
 app.use('/api/v1/approvals', verifyCapyngenToken, loadRbacContext, approvalRoutes);
 app.use('/api/v1/books/approvals', verifyCapyngenToken, loadRbacContext, approvalRoutes);
 
 // User & Settings Compatibility Routes
-app.post('/api/v1/settings/users/books-only-user', verifyCapyngenToken, loadRbacContext, inviteUser);
+app.post('/api/v1/settings/users/books-only-user', verifyCapyngenToken, loadRbacContext, dynamicPlanQuotaInterceptor, inviteUser);
 app.patch('/api/v1/settings/users/:id/books-role', verifyCapyngenToken, loadRbacContext, assignEmployeeRole);
 app.get('/api/v1/settings/users', verifyCapyngenToken, loadRbacContext, getOrganizationUsers);
 app.post('/api/v1/books/admin/purge-test-data', verifyCapyngenToken, loadRbacContext, purgeCompanyTestData);
@@ -662,8 +679,8 @@ import './domains/books/listeners/journalListeners';
 import './domains/inventory/listeners/stockListeners';
 import './domains/billing/listeners/quoteListeners';
 app.use('/api/v1/upload', uploadRoutes);
-app.use('/api/v1/integration', verifyCapyngenToken, integrationRoutes);
-app.use('/api/v1/integrations', verifyCapyngenToken, integrationRoutes);
+app.use('/api/v1/integration', integrationRoutes);
+app.use('/api/v1/integrations', integrationRoutes);
 app.use('/api/v1/portal', customerPortalRoutes);
 app.use('/api/v1/erp', requireEntitlement, verifyCapyngenToken, erpV3Routes);
 // Fetch user subscription data without blocking it
@@ -688,9 +705,20 @@ app.get('/api/v1/books/debug-me', verifyCapyngenToken, async (req: any, res: any
         res.json({ error: err.message });
     }
   });
-app.use('/api/v1/books', requireEntitlement, verifyCapyngenToken, requireBooksSubscription);
-app.use('/api/v1/billing', requireEntitlement, requireProduct('billing'), verifyCapyngenToken);
-app.use('/api/v1/inventory', requireEntitlement, requireProduct('inventory'), verifyCapyngenToken);
+app.use('/api/v1/books', requireEntitlement, verifyCapyngenToken, requireBooksSubscription, dynamicPlanQuotaInterceptor);
+app.use('/api/v1/billing', requireEntitlement, requireProduct('billing'), verifyCapyngenToken, dynamicPlanQuotaInterceptor);
+app.use('/api/v1/inventory', requireEntitlement, requireProduct('inventory'), verifyCapyngenToken, dynamicPlanQuotaInterceptor);
+
+app.get(['/api/v1/books/plan-quotas', '/api/v1/billing/plan-quotas', '/api/v1/inventory/plan-quotas'], verifyCapyngenToken, async (req: any, res: any) => {
+  try {
+    const orgId = req.org?._id || req.org?.id || '';
+    if (!orgId) return res.status(401).json({ success: false, message: 'Unauthorized: Company context missing' });
+    const summary = await PlanQuotaService.getQuotaSummary(String(orgId));
+    return res.json({ success: true, data: summary });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, message: err.message });
+  }
+});
 app.use('/api/v1/books/items', requireFeature('accounts-items-directory'), booksItemRoutes);
 app.use('/api/v1/books/inventory-adjustments', requireProduct('inventory'), requireFeature('accounts-items-inventory-adjustments'), booksInventoryAdjustmentRoutes);
 app.use(['/api/v1/books/sales/customers', '/api/v1/books/customers'], requireFeature('accounts-sales-customers'), customerRoutes);

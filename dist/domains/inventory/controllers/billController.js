@@ -46,7 +46,9 @@ const UserOrganization_1 = require("../../core/models/UserOrganization");
 const tenantFilter_1 = require("../../../core/utils/tenantFilter");
 const createBill = async (req, res, next) => {
     try {
-        const orgId = req.org?._id?.toString() || context_1.requestContext.getStore()?.orgId || req.body.companyId || 'SYSTEM';
+        const orgId = (0, tenantFilter_1.resolveStrictOrgId)(req);
+        if (!orgId)
+            return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
         const user = req.user;
         const userId = user?._id?.toString() || user?.id || context_1.requestContext.getStore()?.userId;
         let userRole = null;
@@ -207,11 +209,15 @@ const getBillById = async (req, res, next) => {
 exports.getBillById = getBillById;
 const updateBill = async (req, res, next) => {
     try {
-        const orgId = req.org?._id?.toString() || context_1.requestContext.getStore()?.orgId || 'SYSTEM';
+        const orgId = (0, tenantFilter_1.resolveStrictOrgId)(req);
+        if (!orgId)
+            return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
         const user = req.user;
         const userId = user?._id?.toString() || user?.id || context_1.requestContext.getStore()?.userId;
         if (req.body.status === 'Pending Approval' || req.body.approvalStatus === 'Pending') {
-            const originalBill = await Bill_1.default.findById(req.params.id);
+            const originalBill = await Bill_1.default.findOne((0, tenantFilter_1.scopedIdFilter)(String(req.params.id), orgId));
+            if (!originalBill)
+                return res.status(404).json({ success: false, message: 'Bill not found' });
             let roleId = context_1.requestContext.getStore()?.roleId;
             await ApprovalWorkflowService_1.ApprovalWorkflowService.submitForApproval({
                 orgId,

@@ -1,7 +1,7 @@
 import mongoose, { Document, Schema } from 'mongoose';
 
 export interface ISalesOrderItem {
-  item: mongoose.Types.ObjectId;
+  item?: mongoose.Types.ObjectId;
   description?: string;
   quantity: number;
   rate: number;
@@ -40,14 +40,16 @@ export interface ISalesOrder extends Document {
   notes?: string;
   terms?: string;
   createdBy: string;
-  source?: 'books' | 'billing' | 'inventory' | 'pos' | 'system';
+  source?: 'books' | 'billing' | 'inventory' | 'pos' | 'crm' | 'system';
+  crmClientId?: string;
+  crmDealId?: string;
   // Enterprise Features
   fulfillmentStatus?: 'Unfulfilled' | 'PartiallyFulfilled' | 'Fulfilled';
   backorderOf?: mongoose.Types.ObjectId;
 }
 
 const SalesOrderItemSchema = new Schema<ISalesOrderItem>({
-  item: { type: Schema.Types.ObjectId, ref: 'Product', required: true },
+  item: { type: Schema.Types.ObjectId, ref: 'Product', required: false },
   description: { type: String },
   quantity: { type: Number, required: true, default: 1 },
   rate: { type: Number, required: true, default: 0 },
@@ -94,7 +96,9 @@ const SalesOrderSchema = new Schema<ISalesOrder>({
   notes: { type: String },
   terms: { type: String },
   createdBy: { type: String, default: 'system' },
-  source: { type: String, enum: ['books', 'billing', 'inventory', 'pos', 'system'], default: 'books', index: true },
+  source: { type: String, enum: ['books', 'billing', 'inventory', 'pos', 'crm', 'system'], default: 'books', index: true },
+  crmClientId: { type: String, index: true },
+  crmDealId: { type: String, index: true },
   fulfillmentStatus: { type: String, enum: ['Unfulfilled', 'PartiallyFulfilled', 'Fulfilled'], default: 'Unfulfilled' },
   backorderOf: { type: Schema.Types.ObjectId, ref: 'SalesOrder' }
 }, { timestamps: true });

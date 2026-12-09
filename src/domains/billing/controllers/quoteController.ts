@@ -7,6 +7,7 @@ import Item from '../../inventory/models/Item';
 import { PostingEngine } from '../../books/services/PostingEngine';
 import { ApprovalWorkflowService } from '../../../core/services/ApprovalWorkflowService';
 import { buildTenantFilter, scopedIdFilter } from '../../../core/utils/tenantFilter';
+import { WebhookDispatcherService } from '../services/WebhookDispatcherService';
 
 export const createQuote = async (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -120,10 +121,26 @@ export const updateQuote = async (req: Request, res: Response, next: NextFunctio
       ? { _id: req.params.id, ...tenantFilter }
       : { _id: req.params.id };
 
+    const prevQuote = await Quote.findOne(filter).lean();
     const quote = await Quote.findOneAndUpdate(filter, req.body, { new: true })
       .populate('customer')
       .populate('items.item');
     if (!quote) return res.status(404).json({ success: false, message: 'Quote not found' });
+
+    const quoteOrgId = (quote as any).orgId?.toString() || (quote as any).companyId?.toString();
+    if (quoteOrgId && prevQuote?.status !== 'Accepted' && quote.status === 'Accepted') {
+      WebhookDispatcherService.dispatchBillingEvent(quoteOrgId, 'quote.accepted', {
+        crmClientId: (quote as any).crmClientId,
+        crmDealId: (quote as any).crmDealId,
+        customerId: (quote.customer as any)?._id?.toString() || quote.customer?.toString(),
+        quoteNumber: quote.quoteNumber,
+        number: quote.quoteNumber,
+        total: quote.total,
+        currency: (quote as any).currency || 'INR',
+        status: 'Accepted'
+      }, { domain: 'billing', entityId: quote._id.toString() }).catch(() => {});
+    }
+
     res.status(200).json({ success: true, data: quote });
   } catch (error) {
     next(error);
@@ -185,12 +202,29 @@ export const convertToSalesOrder = async (req: Request, res: Response, next: Nex
       terms: quote.terms,
       status: 'Confirmed',
       approvalStatus: 'Approved',
+      crmClientId: (quote as any).crmClientId,
+      crmDealId: (quote as any).crmDealId,
+      source: (quote as any).crmDealId ? 'crm' : ((quote as any).source || 'direct'),
       createdBy: userId
     });
 
+    const wasAccepted = quote.status === 'Accepted';
     quote.status = 'Accepted';
     quote.salesOrderId = (so as any)._id;
     await quote.save();
+
+    if (!wasAccepted) {
+      WebhookDispatcherService.dispatchBillingEvent(orgId, 'quote.accepted', {
+        crmClientId: (quote as any).crmClientId,
+        crmDealId: (quote as any).crmDealId,
+        customerId: quote.customer?.toString(),
+        quoteNumber: quote.quoteNumber,
+        number: quote.quoteNumber,
+        total: quote.total,
+        currency: (quote as any).currency || 'INR',
+        status: 'Accepted'
+      }, { domain: 'billing', entityId: quote._id.toString() }).catch(() => {});
+    }
 
     // Increment committed stock (tenant scoped)
     const itemTenantFilter = buildTenantFilter(orgId);
@@ -252,12 +286,26 @@ export const convertToInvoice = async (req: Request, res: Response, next: NextFu
       status: 'Open',
       approvalStatus: 'Approved',
       postingStatus: 'Posted',
+      crmClientId: (quote as any).crmClientId,
+      crmDealId: (quote as any).crmDealId,
+      source: (quote as any).crmDealId ? 'crm' : ((quote as any).source || 'direct'),
       createdBy: userId
     });
 
     quote.status = 'Invoiced';
     quote.invoiceId = (invoice as any)._id;
     await quote.save();
+
+    WebhookDispatcherService.dispatchBillingEvent(orgId, 'invoice.created', {
+      crmClientId: (invoice as any).crmClientId || (quote as any).crmClientId,
+      crmDealId: (invoice as any).crmDealId || (quote as any).crmDealId,
+      customerId: (invoice as any).customer?.toString(),
+      invoiceNumber: (invoice as any).invoiceNumber,
+      number: (invoice as any).invoiceNumber,
+      total: (invoice as any).total,
+      currency: (invoice as any).currency || 'INR',
+      status: (invoice as any).status
+    }, { domain: 'billing', entityId: (invoice as any)._id.toString() }).catch(() => {});
 
     // GL Posting
     await PostingEngine.handleEvent('INVOICE_APPROVED', {

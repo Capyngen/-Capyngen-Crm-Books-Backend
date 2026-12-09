@@ -4,25 +4,19 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.deleteRecurringBill = exports.updateRecurringBill = exports.getRecurringBillById = exports.getRecurringBills = exports.createRecurringBill = void 0;
-const context_1 = require("../../../context");
-const mongoose_1 = __importDefault(require("mongoose"));
 const RecurringBill_1 = __importDefault(require("../models/RecurringBill"));
+const tenantFilter_1 = require("../../../core/utils/tenantFilter");
 const getTenantFilter = (req) => {
-    const orgId = String(req.org?._id ||
-        req.headers['x-org-id'] ||
-        req.headers['x-company-id'] ||
-        context_1.requestContext.getStore()?.orgId ||
-        '6aa797278d301b4735f1d322');
-    const conditions = [{ orgId }, { companyId: orgId }];
-    if (mongoose_1.default.Types.ObjectId.isValid(orgId)) {
-        const objId = new mongoose_1.default.Types.ObjectId(orgId);
-        conditions.push({ orgId: objId }, { companyId: objId });
-    }
-    return { $or: conditions };
+    const orgId = (0, tenantFilter_1.resolveStrictOrgId)(req);
+    if (!orgId)
+        throw Object.assign(new Error('Unauthorized: Organization context is required'), { statusCode: 401 });
+    return (0, tenantFilter_1.buildTenantFilter)(orgId);
 };
 const createRecurringBill = async (req, res, next) => {
     try {
-        const orgId = String(req.org?._id || req.headers['x-org-id'] || '6aa797278d301b4735f1d322');
+        const orgId = (0, tenantFilter_1.resolveStrictOrgId)(req);
+        if (!orgId)
+            return res.status(401).json({ success: false, message: 'Unauthorized: Organization context is required' });
         const doc = await RecurringBill_1.default.create({
             ...req.body,
             companyId: orgId,
