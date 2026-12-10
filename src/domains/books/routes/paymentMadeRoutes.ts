@@ -17,6 +17,7 @@ router.route('/')
 
 router.route('/:id/disburse').post(processDisbursement);
 router.route('/:id/remittance').post(sendRemittanceAdvice);
+router.route('/:id/send-email').post(sendRemittanceAdvice);
 
 router.route('/:id')
   .get(getPaymentMadeById)

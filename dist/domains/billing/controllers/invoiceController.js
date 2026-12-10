@@ -342,63 +342,7 @@ const analyzeRisk = async (req, res) => {
 };
 exports.analyzeRisk = analyzeRisk;
 const sendInvoiceEmail = async (req, res) => {
-    try {
-        const tenantFilter = (0, tenantFilter_1.buildTenantFilter)(req);
-        const invoice = await Invoice_1.default.findOne({ _id: req.params.id, ...tenantFilter }).populate('customer').populate('items.item');
-        if (!invoice) {
-            return res.status(404).json({ success: false, message: 'Invoice not found' });
-        }
-        const cust = invoice.customer;
-        const recipientEmail = req.body.to || cust?.email;
-        if (!recipientEmail) {
-            return res.status(400).json({ success: false, message: 'No recipient email specified and customer has no email on file' });
-        }
-        const { emailService } = await Promise.resolve().then(() => __importStar(require('../../../core/services/emailService')));
-        const originHeader = req.get('origin') || (req.get('host') ? `${req.protocol}://${req.get('host')}` : '');
-        const baseUrl = (process.env.FRONTEND_URL || originHeader).replace(/\/$/, '');
-        const { CustomerPortalService } = await Promise.resolve().then(() => __importStar(require('../services/CustomerPortalService')));
-        const secureLink = cust?._id
-            ? await CustomerPortalService.generateSecurePortalLink(String(cust._id), tenantFilter, baseUrl).catch(() => '')
-            : '';
-        const tokenParam = secureLink.includes('token=') ? secureLink.split('token=')[1] : '';
-        const portalUrl = baseUrl
-            ? `${baseUrl}/portal/invoices/pay/${invoice._id}${tokenParam ? `?token=${tokenParam}` : ''}`
-            : '';
-        const result = await emailService.sendInvoiceEmail({
-            to: recipientEmail,
-            customerName: cust?.displayName || cust?.name || 'Valued Customer',
-            invoiceNumber: invoice.invoiceNumber,
-            invoiceDate: invoice.invoiceDate,
-            dueDate: invoice.dueDate,
-            totalAmount: Number(invoice.total || 0),
-            balanceDue: Number(invoice.balanceDue ?? invoice.total ?? 0),
-            currency: invoice.currency || 'INR',
-            portalUrl,
-            items: (invoice.items || []).map((li) => ({
-                name: li.item?.name || li.description || 'Line Item',
-                quantity: li.quantity || 1,
-                rate: li.rate || 0,
-                amount: li.amount || 0
-            }))
-        });
-        if (result.success) {
-            if (invoice.status === 'Draft') {
-                invoice.status = 'Sent';
-            }
-            invoice.dispatchStatus = 'Sent';
-            await invoice.save();
-            return res.status(200).json({
-                success: true,
-                message: `Invoice email successfully dispatched to ${recipientEmail}`,
-                messageId: result.messageId
-            });
-        }
-        else {
-            return res.status(500).json({ success: false, message: result.error || 'Failed to dispatch email' });
-        }
-    }
-    catch (error) {
-        res.status(500).json({ success: false, message: error?.message || 'Internal server error while sending email' });
-    }
+    const { dispatchDocumentByEmail } = await Promise.resolve().then(() => __importStar(require('./documentEmailController')));
+    return dispatchDocumentByEmail('invoice', req, res);
 };
 exports.sendInvoiceEmail = sendInvoiceEmail;

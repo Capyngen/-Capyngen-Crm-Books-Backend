@@ -8,6 +8,7 @@ router.route('/')
     .post(paymentMadeController_1.createPaymentMade);
 router.route('/:id/disburse').post(paymentMadeController_1.processDisbursement);
 router.route('/:id/remittance').post(paymentMadeController_1.sendRemittanceAdvice);
+router.route('/:id/send-email').post(paymentMadeController_1.sendRemittanceAdvice);
 router.route('/:id')
     .get(paymentMadeController_1.getPaymentMadeById)
     .put(paymentMadeController_1.updatePaymentMade)

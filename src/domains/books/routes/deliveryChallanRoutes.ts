@@ -7,6 +7,7 @@ import {
   deleteDeliveryChallan,
   convertToInvoice
 } from '../../inventory/controllers/deliveryChallanController';
+import { createDocumentEmailHandler } from '../../billing/controllers/documentEmailController';
 
 const router = express.Router();
 
@@ -20,5 +21,6 @@ router.route('/:id')
   .delete(deleteDeliveryChallan);
 
 router.post('/:id/convert-to-invoice', convertToInvoice);
+router.post('/:id/send-email', createDocumentEmailHandler('delivery_challan'));
 
 export default router;

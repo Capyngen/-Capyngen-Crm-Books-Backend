@@ -5,6 +5,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 Object.defineProperty(exports, "__esModule", { value: true });
 const express_1 = __importDefault(require("express"));
 const customerController_1 = require("../controllers/customerController");
+const documentEmailController_1 = require("../controllers/documentEmailController");
 const router = express_1.default.Router();
 router.route('/')
     .get(customerController_1.getCustomers)
@@ -12,6 +13,8 @@ router.route('/')
 // Specific customer sub-routes (Placed before /:id generic router to avoid routing conflicts)
 router.get('/:id/transactions', customerController_1.getCustomerTransactions);
 router.get('/:id/statement', customerController_1.getCustomerStatement);
+router.post('/:id/send-statement', (0, documentEmailController_1.createDocumentEmailHandler)('customer_statement'));
+router.post('/:id/send-email', (0, documentEmailController_1.createDocumentEmailHandler)('customer_statement'));
 router.get('/:id/activity', customerController_1.getCustomerActivity);
 router.get('/:id/timeline', customerController_1.getCustomerActivity);
 router.get('/:id/history', customerController_1.getCustomerActivity);

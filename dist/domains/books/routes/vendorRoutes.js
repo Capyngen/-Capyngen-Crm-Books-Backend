@@ -2,6 +2,7 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 const express_1 = require("express");
 const vendorController_1 = require("../../inventory/controllers/vendorController");
+const documentEmailController_1 = require("../../billing/controllers/documentEmailController");
 const router = (0, express_1.Router)();
 router.route('/')
     .get(vendorController_1.getVendors)
@@ -18,6 +19,8 @@ router.get('/:id/payments', vendorController_1.getVendorPayments);
 router.get('/:id/credits', vendorController_1.getVendorCredits);
 router.get('/:id/vendor-credits', vendorController_1.getVendorCredits);
 router.post('/:id/onboarding', vendorController_1.updateVendorOnboarding);
+router.post('/:id/send-statement', (0, documentEmailController_1.createDocumentEmailHandler)('vendor_statement'));
+router.post('/:id/send-email', (0, documentEmailController_1.createDocumentEmailHandler)('vendor_statement'));
 router.route('/:id')
     .get(vendorController_1.getVendorById)
     .put(vendorController_1.updateVendor)

@@ -16,6 +16,7 @@ import {
   getCustomerCreditNotes,
   getCustomerPortalLink
 } from '../controllers/customerController';
+import { createDocumentEmailHandler } from '../controllers/documentEmailController';
 
 const router = express.Router();
 
@@ -26,6 +27,8 @@ router.route('/')
 // Specific customer sub-routes (Placed before /:id generic router to avoid routing conflicts)
 router.get('/:id/transactions', getCustomerTransactions);
 router.get('/:id/statement', getCustomerStatement);
+router.post('/:id/send-statement', createDocumentEmailHandler('customer_statement'));
+router.post('/:id/send-email', createDocumentEmailHandler('customer_statement'));
 router.get('/:id/activity', getCustomerActivity);
 router.get('/:id/timeline', getCustomerActivity);
 router.get('/:id/history', getCustomerActivity);

@@ -14,6 +14,7 @@ import {
   getVendorCredits,
   updateVendorOnboarding
 } from '../../inventory/controllers/vendorController';
+import { createDocumentEmailHandler } from '../../billing/controllers/documentEmailController';
 
 const router = Router();
 
@@ -33,6 +34,8 @@ router.get('/:id/payments', getVendorPayments);
 router.get('/:id/credits', getVendorCredits);
 router.get('/:id/vendor-credits', getVendorCredits);
 router.post('/:id/onboarding', updateVendorOnboarding);
+router.post('/:id/send-statement', createDocumentEmailHandler('vendor_statement'));
+router.post('/:id/send-email', createDocumentEmailHandler('vendor_statement'));
 
 router.route('/:id')
   .get(getVendorById)

@@ -6,6 +6,7 @@ import { Role } from '../../domains/core/models/Role';
 import { UserOrganization } from '../../domains/core/models/UserOrganization';
 import Item from '../../domains/inventory/models/Item';
 import { PostingEngine } from '../../domains/books/services/PostingEngine';
+import { NotificationService } from './NotificationService';
 import Invoice from '../../domains/billing/models/Invoice';
 import Bill from '../../domains/inventory/models/Bill';
 import SalesOrder from '../../domains/billing/models/SalesOrder';
@@ -234,6 +235,25 @@ export class ApprovalWorkflowService {
       { upsert: true, new: true }
     );
 
+    NotificationService.notifyAdmins({
+      orgId,
+      type: 'approval_pending',
+      title: `Approval Pending: ${documentNumber || documentId}`,
+      message: `${requestedByName || 'A team member'} submitted ${module.replace(/_/g, ' ')} (${documentNumber || documentId}, Amount: ${Number(amount || 0)}) for approval.`,
+      module,
+      entityId: String(documentId),
+      entityNumber: documentNumber,
+      link: `/books/approvals`,
+      sendAdminEmail: true,
+      emailSubject: `Approval Required: ${documentNumber || module}`,
+      emailDetails: [
+        { label: 'Module', value: module.replace(/_/g, ' ') },
+        { label: 'Document #', value: String(documentNumber || documentId) },
+        { label: 'Submitted By', value: String(requestedByName || 'User') },
+        { label: 'Amount', value: String(Number(amount || 0)) },
+      ],
+    }).catch(() => {});
+
     return request;
   }
 
@@ -306,6 +326,19 @@ export class ApprovalWorkflowService {
       status: 'Approved'
     });
     await request.save();
+
+    NotificationService.notifyUser({
+      orgId,
+      recipientUserId: request.requestedBy,
+      type: 'approval_approved',
+      title: `Approved: ${request.documentNumber || documentId}`,
+      message: `${request.module.replace(/_/g, ' ')} #${request.documentNumber || documentId} was approved by ${request.approvedByName || 'Approver'}.`,
+      module,
+      entityId: String(documentId),
+      entityNumber: request.documentNumber,
+      link: `/books/approvals`,
+      sendEmail: true,
+    }).catch(() => {});
 
     // Execute Module-Specific Operations
     switch (module) {
@@ -702,6 +735,19 @@ export class ApprovalWorkflowService {
       status: 'Rejected'
     });
     await request.save();
+
+    NotificationService.notifyUser({
+      orgId,
+      recipientUserId: request.requestedBy,
+      type: 'approval_rejected',
+      title: `Rejected: ${request.documentNumber || documentId}`,
+      message: `${request.module.replace(/_/g, ' ')} #${request.documentNumber || documentId} was rejected. Reason: ${reason}`,
+      module,
+      entityId: String(documentId),
+      entityNumber: request.documentNumber,
+      link: `/books/approvals`,
+      sendEmail: true,
+    }).catch(() => {});
 
     // Revert document status to Draft/Rejected
     switch (module) {

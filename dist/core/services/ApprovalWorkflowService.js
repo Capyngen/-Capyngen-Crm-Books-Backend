@@ -12,6 +12,7 @@ const Role_1 = require("../../domains/core/models/Role");
 const UserOrganization_1 = require("../../domains/core/models/UserOrganization");
 const Item_1 = __importDefault(require("../../domains/inventory/models/Item"));
 const PostingEngine_1 = require("../../domains/books/services/PostingEngine");
+const NotificationService_1 = require("./NotificationService");
 const Invoice_1 = __importDefault(require("../../domains/billing/models/Invoice"));
 const Bill_1 = __importDefault(require("../../domains/inventory/models/Bill"));
 const SalesOrder_1 = __importDefault(require("../../domains/billing/models/SalesOrder"));
@@ -181,6 +182,24 @@ class ApprovalWorkflowService {
                 }
             }
         }, { upsert: true, new: true });
+        NotificationService_1.NotificationService.notifyAdmins({
+            orgId,
+            type: 'approval_pending',
+            title: `Approval Pending: ${documentNumber || documentId}`,
+            message: `${requestedByName || 'A team member'} submitted ${module.replace(/_/g, ' ')} (${documentNumber || documentId}, Amount: ${Number(amount || 0)}) for approval.`,
+            module,
+            entityId: String(documentId),
+            entityNumber: documentNumber,
+            link: `/books/approvals`,
+            sendAdminEmail: true,
+            emailSubject: `Approval Required: ${documentNumber || module}`,
+            emailDetails: [
+                { label: 'Module', value: module.replace(/_/g, ' ') },
+                { label: 'Document #', value: String(documentNumber || documentId) },
+                { label: 'Submitted By', value: String(requestedByName || 'User') },
+                { label: 'Amount', value: String(Number(amount || 0)) },
+            ],
+        }).catch(() => { });
         return request;
     }
     /**
@@ -238,6 +257,18 @@ class ApprovalWorkflowService {
             status: 'Approved'
         });
         await request.save();
+        NotificationService_1.NotificationService.notifyUser({
+            orgId,
+            recipientUserId: request.requestedBy,
+            type: 'approval_approved',
+            title: `Approved: ${request.documentNumber || documentId}`,
+            message: `${request.module.replace(/_/g, ' ')} #${request.documentNumber || documentId} was approved by ${request.approvedByName || 'Approver'}.`,
+            module,
+            entityId: String(documentId),
+            entityNumber: request.documentNumber,
+            link: `/books/approvals`,
+            sendEmail: true,
+        }).catch(() => { });
         // Execute Module-Specific Operations
         switch (module) {
             case 'invoices': {
@@ -600,6 +631,18 @@ class ApprovalWorkflowService {
             status: 'Rejected'
         });
         await request.save();
+        NotificationService_1.NotificationService.notifyUser({
+            orgId,
+            recipientUserId: request.requestedBy,
+            type: 'approval_rejected',
+            title: `Rejected: ${request.documentNumber || documentId}`,
+            message: `${request.module.replace(/_/g, ' ')} #${request.documentNumber || documentId} was rejected. Reason: ${reason}`,
+            module,
+            entityId: String(documentId),
+            entityNumber: request.documentNumber,
+            link: `/books/approvals`,
+            sendEmail: true,
+        }).catch(() => { });
         // Revert document status to Draft/Rejected
         switch (module) {
             case 'invoices':

@@ -19,6 +19,7 @@ const bcryptjs_1 = __importDefault(require("bcryptjs"));
 const errorHandler_1 = require("./core/middlewares/errorHandler");
 const apiContract_1 = require("./core/middlewares/apiContract");
 const PlanQuotaService_1 = require("./core/services/PlanQuotaService");
+const NotificationService_1 = require("./core/services/NotificationService");
 const planQuotaMiddleware_1 = require("./core/middlewares/planQuotaMiddleware");
 const orgRoutes_1 = __importDefault(require("./domains/core/routes/orgRoutes"));
 const rbacRoutes_1 = __importDefault(require("./domains/core/routes/rbacRoutes"));
@@ -673,6 +674,48 @@ app.get(['/api/v1/books/plan-quotas', '/api/v1/billing/plan-quotas', '/api/v1/in
         return res.status(500).json({ success: false, message: err.message });
     }
 });
+app.get(['/api/v1/books/notifications', '/api/v1/billing/notifications', '/api/v1/inventory/notifications'], hrmsAuth_1.verifyCapyngenToken, async (req, res) => {
+    try {
+        const orgId = req.org?._id || req.org?.id || '';
+        if (!orgId)
+            return res.status(401).json({ success: false, message: 'Unauthorized: Company context missing' });
+        const userId = String(req.user?._id || req.user?.id || req.user?.email || '');
+        const roleName = String(req.user?.role || req.user?.roleName || '');
+        const data = await NotificationService_1.NotificationService.getForUser(String(orgId), userId, roleName);
+        return res.json({ success: true, data });
+    }
+    catch (err) {
+        return res.status(500).json({ success: false, message: err.message });
+    }
+});
+app.patch(['/api/v1/books/notifications/:id/read', '/api/v1/billing/notifications/:id/read', '/api/v1/inventory/notifications/:id/read'], hrmsAuth_1.verifyCapyngenToken, async (req, res) => {
+    try {
+        const orgId = req.org?._id || req.org?.id || '';
+        if (!orgId)
+            return res.status(401).json({ success: false, message: 'Unauthorized: Company context missing' });
+        const userId = String(req.user?._id || req.user?.id || req.user?.email || '');
+        const updated = await NotificationService_1.NotificationService.markAsRead(String(orgId), String(req.params.id), userId);
+        if (!updated)
+            return res.status(404).json({ success: false, message: 'Notification not found' });
+        return res.json({ success: true, data: updated });
+    }
+    catch (err) {
+        return res.status(500).json({ success: false, message: err.message });
+    }
+});
+app.post(['/api/v1/books/notifications/read-all', '/api/v1/billing/notifications/read-all', '/api/v1/inventory/notifications/read-all'], hrmsAuth_1.verifyCapyngenToken, async (req, res) => {
+    try {
+        const orgId = req.org?._id || req.org?.id || '';
+        if (!orgId)
+            return res.status(401).json({ success: false, message: 'Unauthorized: Company context missing' });
+        const userId = String(req.user?._id || req.user?.id || req.user?.email || '');
+        await NotificationService_1.NotificationService.markAllAsRead(String(orgId), userId);
+        return res.json({ success: true, message: 'All notifications marked as read' });
+    }
+    catch (err) {
+        return res.status(500).json({ success: false, message: err.message });
+    }
+});
 app.use('/api/v1/books/items', (0, hrmsAuth_1.requireFeature)('accounts-items-directory'), itemRoutes_2.default);
 app.use('/api/v1/books/inventory-adjustments', (0, entitlements_1.requireProduct)('inventory'), (0, hrmsAuth_1.requireFeature)('accounts-items-inventory-adjustments'), inventoryAdjustmentRoutes_1.default);
 app.use(['/api/v1/books/sales/customers', '/api/v1/books/customers'], (0, hrmsAuth_1.requireFeature)('accounts-sales-customers'), customerRoutes_2.default);
@@ -757,6 +800,24 @@ app.use(['/api/v1/billing/sales/subscriptions', '/api/v1/billing/subscriptions']
 app.use(['/api/v1/billing/sales/quotes', '/api/v1/billing/quotes'], hrmsAuth_1.verifyCapyngenToken, quoteRoutes_1.default);
 app.use(['/api/v1/billing/sales/invoices', '/api/v1/billing/invoices'], hrmsAuth_1.verifyCapyngenToken, invoiceRoutes_1.default);
 app.use('/api/v1/billing/payments', hrmsAuth_1.verifyCapyngenToken, paymentReceivedRoutes_1.default);
+app.use('/api/v1/billing/sales/payments-received', hrmsAuth_1.verifyCapyngenToken, paymentReceivedRoutes_1.default);
+app.use('/api/v1/billing/sales/delivery-challans', hrmsAuth_1.verifyCapyngenToken, deliveryChallanRoutes_1.default);
+app.use('/api/v1/billing/delivery-challans', hrmsAuth_1.verifyCapyngenToken, deliveryChallanRoutes_1.default);
+app.use('/api/v1/billing/purchases/vendors', hrmsAuth_1.verifyCapyngenToken, vendorRoutes_1.default);
+app.use('/api/v1/billing/vendors', hrmsAuth_1.verifyCapyngenToken, vendorRoutes_1.default);
+app.use('/api/v1/billing/purchases/bills', hrmsAuth_1.verifyCapyngenToken, billRoutes_1.default);
+app.use('/api/v1/billing/bills', hrmsAuth_1.verifyCapyngenToken, billRoutes_1.default);
+app.use('/api/v1/billing/purchases/recurring-bills', hrmsAuth_1.verifyCapyngenToken, recurringBillRoutes_1.default);
+app.use('/api/v1/billing/purchases/purchase-orders', hrmsAuth_1.verifyCapyngenToken, purchaseOrderRoutes_1.default);
+app.use('/api/v1/billing/purchases/payments-made', hrmsAuth_1.verifyCapyngenToken, paymentMadeRoutes_1.default);
+app.use('/api/v1/billing/purchases/vendor-credits', hrmsAuth_1.verifyCapyngenToken, vendorCreditRoutes_1.default);
+app.use('/api/v1/billing/purchases/expenses', hrmsAuth_1.verifyCapyngenToken, expenseRoutes_1.default);
+app.use('/api/v1/billing/purchases/recurring-expenses', hrmsAuth_1.verifyCapyngenToken, recurringExpenseRoutes_1.default);
+app.use('/api/v1/billing/branches', hrmsAuth_1.verifyCapyngenToken, dimensionRoutes_1.branchRoutes);
+app.use('/api/v1/billing/dimensions', hrmsAuth_1.verifyCapyngenToken, dimensionRoutes_1.dimensionRoutes);
+app.use('/api/v1/billing/chart-of-accounts', hrmsAuth_1.verifyCapyngenToken, chartOfAccountRoutes_1.default);
+app.use('/api/v1/billing/time-entries', hrmsAuth_1.verifyCapyngenToken, timeEntryRoutes_1.default);
+app.use('/api/v1/billing/time-tracking/time-entries', hrmsAuth_1.verifyCapyngenToken, timeEntryRoutes_1.default);
 app.use('/api/v1/billing/expenses/recurring', hrmsAuth_1.verifyCapyngenToken, recurringExpenseRoutes_1.default);
 app.use('/api/v1/billing/expenses', hrmsAuth_1.verifyCapyngenToken, expenseRoutes_1.default);
 app.use('/api/v1/billing/time-tracking/projects', hrmsAuth_1.verifyCapyngenToken, projectRoutes_1.default);
@@ -779,6 +840,22 @@ app.use(['/api/v1/inventory/fulfillment', '/api/v1/inventory/fulfillment-orders'
 app.use('/api/v1/inventory/purchases/purchase-orders', purchaseOrderRoutes_1.default);
 app.use(['/api/v1/inventory/purchases/receives', '/api/v1/inventory/purchase-receives'], purchaseReceiveRoutes_1.default);
 app.use(['/api/v1/inventory/purchases/vendors', '/api/v1/inventory/vendors'], vendorRoutes_1.default);
+app.use(['/api/v1/inventory/purchases/bills', '/api/v1/inventory/bills'], billRoutes_1.default);
+app.use(['/api/v1/inventory/purchases/vendor-credits', '/api/v1/inventory/vendor-credits'], vendorCreditRoutes_1.default);
+app.use(['/api/v1/inventory/purchases/expenses', '/api/v1/inventory/expenses'], expenseRoutes_1.default);
+app.use(['/api/v1/inventory/purchases/payments-made', '/api/v1/inventory/payments-made'], paymentMadeRoutes_1.default);
+app.use('/api/v1/inventory/purchases/recurring-bills', recurringBillRoutes_1.default);
+app.use('/api/v1/inventory/purchases/recurring-expenses', recurringExpenseRoutes_1.default);
+app.use(['/api/v1/inventory/sales/invoices', '/api/v1/inventory/invoices'], invoiceRoutes_1.default);
+app.use(['/api/v1/inventory/sales/quotes', '/api/v1/inventory/quotes'], quoteRoutes_1.default);
+app.use(['/api/v1/inventory/sales/credit-notes', '/api/v1/inventory/credit-notes'], creditNoteRoutes_1.default);
+app.use(['/api/v1/inventory/sales/payments-received', '/api/v1/inventory/payments-received'], paymentReceivedRoutes_1.default);
+app.use(['/api/v1/inventory/sales/recurring-invoices', '/api/v1/inventory/sales/subscriptions', '/api/v1/inventory/subscriptions'], recurringInvoiceRoutes_1.default);
+app.use('/api/v1/inventory/ai', aiInventoryRoutes_1.default);
+app.use('/api/v1/inventory/dashboard/inventory', dashboardRoutes_1.default);
+app.use('/api/v1/inventory/branches', dimensionRoutes_1.branchRoutes);
+app.use('/api/v1/inventory/dimensions', dimensionRoutes_1.dimensionRoutes);
+app.use('/api/v1/inventory/chart-of-accounts', chartOfAccountRoutes_1.default);
 app.use('/api/v1/inventory/work-orders', workOrderRoutes_1.default);
 app.use('/api/v1/inventory/mrp', mrpPlanningRoutes_1.default);
 app.use('/api/v1/inventory/routings', routingRoutes_1.default);

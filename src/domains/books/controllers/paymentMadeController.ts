@@ -187,12 +187,7 @@ export const processDisbursement = async (req: any, res: any, next: any) => {
 // @desc    Send Remittance Advice
 export const sendRemittanceAdvice = async (req: any, res: any, next: any) => {
   try {
-    const tenantFilter = buildTenantFilter(req);
-    const filter: any = { _id: req.params.id, ...tenantFilter };
-    const doc = await PaymentMade.findOne(filter);
-    if (!doc) return res.status(404).json({ success: false, message: 'Not found' });
-    doc.remittanceAdviceSent = true;
-    await doc.save();
-    res.status(200).json({ success: true, data: doc, message: 'Remittance advice sent to vendor' });
+    const { dispatchDocumentByEmail } = await import('../../billing/controllers/documentEmailController');
+    return dispatchDocumentByEmail('payment_made', req, res);
   } catch (error) { next(error); }
 };

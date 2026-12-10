@@ -7,6 +7,7 @@ const express_1 = require("express");
 const ERPConfig_1 = __importDefault(require("../core/models/ERPConfig"));
 const EnterpriseV3MasterService_1 = require("../core/services/EnterpriseV3MasterService");
 const PlanQuotaService_1 = require("../core/services/PlanQuotaService");
+const NotificationService_1 = require("../core/services/NotificationService");
 const tenantFilter_1 = require("../core/utils/tenantFilter");
 const router = (0, express_1.Router)();
 const getOrgId = (req) => {
@@ -170,6 +171,43 @@ router.get('/plan-quotas', async (req, res) => {
         const orgId = getOrgId(req);
         const summary = await PlanQuotaService_1.PlanQuotaService.getQuotaSummary(orgId);
         res.json({ success: true, data: summary });
+    }
+    catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+});
+// 12. Real-Time In-App Notifications
+router.get('/notifications', async (req, res) => {
+    try {
+        const orgId = getOrgId(req);
+        const userId = getActorId(req);
+        const roleName = String(req.user?.role || req.user?.roleName || '');
+        const result = await NotificationService_1.NotificationService.getForUser(orgId, userId, roleName);
+        res.json({ success: true, data: result });
+    }
+    catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+});
+router.patch('/notifications/:id/read', async (req, res) => {
+    try {
+        const orgId = getOrgId(req);
+        const userId = getActorId(req);
+        const updated = await NotificationService_1.NotificationService.markAsRead(orgId, String(req.params.id), userId);
+        if (!updated)
+            return res.status(404).json({ success: false, message: 'Notification not found' });
+        res.json({ success: true, data: updated });
+    }
+    catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+});
+router.post('/notifications/read-all', async (req, res) => {
+    try {
+        const orgId = getOrgId(req);
+        const userId = getActorId(req);
+        await NotificationService_1.NotificationService.markAllAsRead(orgId, userId);
+        res.json({ success: true, message: 'All notifications marked as read' });
     }
     catch (error) {
         res.status(500).json({ success: false, message: error.message });

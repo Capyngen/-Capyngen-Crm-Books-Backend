@@ -6,6 +6,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 const eventBus_1 = require("../../../core/events/eventBus");
 const Quote_1 = __importDefault(require("../models/Quote"));
 const mongoose_1 = __importDefault(require("mongoose"));
+const NotificationService_1 = require("../../../core/services/NotificationService");
 // Listen to CRM_DEAL_WON and generate a Draft Quote (idempotent on crmDealId / idempotencyKey)
 eventBus_1.eventBus.on(eventBus_1.EVENTS.CRM_DEAL_WON, async (payload) => {
     try {
@@ -58,6 +59,24 @@ eventBus_1.eventBus.on(eventBus_1.EVENTS.CRM_DEAL_WON, async (payload) => {
         await quote.save();
         payload.createdQuoteOut = quote;
         console.log(`[Integration] Successfully generated Quote ${quoteNumber} from CRM deal "${dealName}"`);
+        NotificationService_1.NotificationService.notifyAdmins({
+            orgId: String(companyId),
+            type: 'crm_deal',
+            title: `New CRM Draft Quote: ${quoteNumber}`,
+            message: `CRM Deal "${dealName || 'Won Deal'}" (Amount: ${Number(dealAmount) || 0}) created Draft Quote ${quoteNumber}. Please review and send.`,
+            module: 'quotes',
+            entityId: String(quote._id),
+            entityNumber: quoteNumber,
+            link: `/books/sales/quotes/${quote._id}`,
+            sendAdminEmail: true,
+            emailSubject: `Action Required: New CRM Draft Quote ${quoteNumber}`,
+            emailDetails: [
+                { label: 'Quote Number', value: quoteNumber },
+                { label: 'Deal Name', value: String(dealName || 'CRM Won Deal') },
+                { label: 'Amount', value: String(Number(dealAmount) || 0) },
+                { label: 'Status', value: 'Draft (Ready for Review)' },
+            ],
+        }).catch(() => { });
     }
     catch (error) {
         console.error(`[Integration Error] Failed to generate Quote from CRM Deal:`, error.message);
