@@ -9,6 +9,7 @@ const TimeEntry_1 = __importDefault(require("../models/TimeEntry"));
 const Bill_1 = __importDefault(require("../../inventory/models/Bill"));
 const Expense_1 = __importDefault(require("../models/Expense"));
 const Invoice_1 = __importDefault(require("../../billing/models/Invoice"));
+const mongoose_1 = __importDefault(require("mongoose"));
 const tenantFilter_1 = require("../../../core/utils/tenantFilter");
 const getOrgId = (req) => {
     const orgId = (0, tenantFilter_1.resolveStrictOrgId)(req);
@@ -94,6 +95,9 @@ const getProjectProfitability = async (req, res) => {
     try {
         const orgId = getOrgId(req);
         const { id } = req.params;
+        if (!mongoose_1.default.isValidObjectId(id)) {
+            return res.status(404).json({ success: false, message: 'Project not found' });
+        }
         const project = await Project_1.BooksProject.findOne({
             _id: id,
             $or: [{ orgId }, { companyId: orgId }]
@@ -218,6 +222,9 @@ const invoiceProjectTimesheets = async (req, res) => {
     try {
         const orgId = getOrgId(req);
         const { id } = req.params;
+        if (!mongoose_1.default.isValidObjectId(id)) {
+            return res.status(404).json({ success: false, message: 'Project not found' });
+        }
         const project = await Project_1.BooksProject.findOne({
             _id: id,
             $or: [{ orgId }, { companyId: orgId }]

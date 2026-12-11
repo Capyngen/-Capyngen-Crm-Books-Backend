@@ -514,7 +514,17 @@ app.get(['/api/me/workspace', '/api/v1/workspace/entitlements'], requireEntitlem
     });
 });
 
-app.get(['/api/v1/books/me', '/v1/books/me'], verifyCapyngenToken, async (req: any, res: any) => {
+app.get(
+  [
+    '/api/v1/books/me',
+    '/v1/books/me',
+    '/api/v1/billing/me',
+    '/v1/billing/me',
+    '/api/v1/inventory/me',
+    '/v1/inventory/me',
+  ],
+  verifyCapyngenToken,
+  async (req: any, res: any) => {
     try {
         const orgId = req.org?._id;
         if (!orgId) {
@@ -835,13 +845,13 @@ app.use('/api/v1/inventory/documents', verifyCapyngenToken, requireFeature('inve
 
 // Capped Billing Routes
 app.use('/api/v1/billing/dashboard', verifyCapyngenToken, requireFeature('billing-dashboard-home'), billingDashboardRoutes);
-app.use('/api/v1/billing/customers', verifyCapyngenToken, requireFeature('billing-sales-customers'), billingCustomerRoutes);
+app.use(['/api/v1/billing/customers', '/api/v1/billing/sales/customers'], verifyCapyngenToken, requireFeature('billing-sales-customers'), billingCustomerRoutes);
 app.use('/api/v1/billing/items', verifyCapyngenToken, billingItemRoutes);
 app.use('/api/v1/billing/plans', verifyCapyngenToken, billingPlanRoutes);
 app.use('/api/v1/billing/addons', verifyCapyngenToken, require('./domains/billing/routes/addonRoutes').default);
 app.use('/api/v1/billing/coupons', verifyCapyngenToken, require('./domains/billing/routes/couponRoutes').default);
 app.use('/api/v1/billing/pricing-widgets', verifyCapyngenToken, require('./domains/billing/routes/pricingWidgetRoutes').default);
-app.use(['/api/v1/billing/sales/subscriptions', '/api/v1/billing/subscriptions'], verifyCapyngenToken, recurringInvoiceRoutes);
+app.use(['/api/v1/billing/sales/subscriptions', '/api/v1/billing/subscriptions', '/api/v1/billing/sales/recurring-invoices', '/api/v1/billing/recurring-invoices'], verifyCapyngenToken, recurringInvoiceRoutes);
 app.use(['/api/v1/billing/sales/quotes', '/api/v1/billing/quotes'], verifyCapyngenToken, quoteRoutes);
 app.use(['/api/v1/billing/sales/invoices', '/api/v1/billing/invoices'], verifyCapyngenToken, invoiceRoutes);
 app.use('/api/v1/billing/payments', verifyCapyngenToken, paymentReceivedRoutes);
@@ -858,9 +868,12 @@ app.use('/api/v1/billing/purchases/payments-made', verifyCapyngenToken, paymentM
 app.use('/api/v1/billing/purchases/vendor-credits', verifyCapyngenToken, vendorCreditRoutes);
 app.use('/api/v1/billing/purchases/expenses', verifyCapyngenToken, expenseRoutes);
 app.use('/api/v1/billing/purchases/recurring-expenses', verifyCapyngenToken, recurringExpenseRoutes);
+app.use('/api/v1/billing/purchases/mileage', verifyCapyngenToken, mileageExpenseRoutes);
 app.use('/api/v1/billing/branches', verifyCapyngenToken, branchRoutes);
 app.use('/api/v1/billing/dimensions', verifyCapyngenToken, dimensionRoutes);
 app.use('/api/v1/billing/chart-of-accounts', verifyCapyngenToken, chartOfAccountRoutes);
+app.use(['/api/v1/billing/journals', '/api/v1/billing/accountant/journals'], verifyCapyngenToken, journalRoutes);
+app.use('/api/v1/billing/currency-adjustments', verifyCapyngenToken, currencyAdjustmentRoutes);
 app.use('/api/v1/billing/time-entries', verifyCapyngenToken, timeEntryRoutes);
 app.use('/api/v1/billing/time-tracking/time-entries', verifyCapyngenToken, timeEntryRoutes);
 app.use('/api/v1/billing/expenses/recurring', verifyCapyngenToken, recurringExpenseRoutes);
@@ -892,22 +905,26 @@ app.use(['/api/v1/inventory/purchases/expenses', '/api/v1/inventory/expenses'], 
 app.use(['/api/v1/inventory/purchases/payments-made', '/api/v1/inventory/payments-made'], paymentMadeRoutes);
 app.use('/api/v1/inventory/purchases/recurring-bills', recurringBillRoutes);
 app.use('/api/v1/inventory/purchases/recurring-expenses', recurringExpenseRoutes);
+app.use('/api/v1/inventory/purchases/mileage', mileageExpenseRoutes);
 app.use(['/api/v1/inventory/sales/invoices', '/api/v1/inventory/invoices'], invoiceRoutes);
 app.use(['/api/v1/inventory/sales/quotes', '/api/v1/inventory/quotes'], quoteRoutes);
 app.use(['/api/v1/inventory/sales/credit-notes', '/api/v1/inventory/credit-notes'], creditNoteRoutes);
 app.use(['/api/v1/inventory/sales/payments-received', '/api/v1/inventory/payments-received'], paymentReceivedRoutes);
 app.use(['/api/v1/inventory/sales/recurring-invoices', '/api/v1/inventory/sales/subscriptions', '/api/v1/inventory/subscriptions'], recurringInvoiceRoutes);
 app.use('/api/v1/inventory/ai', aiInventoryRoutes);
-app.use('/api/v1/inventory/dashboard/inventory', booksDashboardRoutes);
 app.use('/api/v1/inventory/branches', branchRoutes);
 app.use('/api/v1/inventory/dimensions', dimensionRoutes);
 app.use('/api/v1/inventory/chart-of-accounts', chartOfAccountRoutes);
+app.use(['/api/v1/inventory/journals', '/api/v1/inventory/accountant/journals'], journalRoutes);
+app.use('/api/v1/inventory/currency-adjustments', currencyAdjustmentRoutes);
+app.use(['/api/v1/inventory/time-entries', '/api/v1/inventory/time-tracking/time-entries', '/api/v1/inventory/time-tracking/timesheet'], timeEntryRoutes);
+app.use('/api/v1/inventory/time-tracking/projects', projectRoutes);
 app.use('/api/v1/inventory/work-orders', workOrderRoutes);
 app.use('/api/v1/inventory/mrp', mrpPlanningRoutes);
 app.use('/api/v1/inventory/routings', routingRoutes);
 app.use('/api/v1/inventory/machines', machineRoutes);
 app.use('/api/v1/inventory/ai-insights', aiInventoryRoutes);
-app.use('/api/v1/inventory/reports', inventoryReportsRoutes);
+app.use('/api/v1/inventory/reports', inventoryReportsRoutes, reportsRoutes);
 app.use('/api/v1/inventory/dashboard', booksDashboardRoutes);
 app.use('/api/v1/inventory/inventory/adjustments', booksInventoryAdjustmentRoutes);
 app.use(['/api/v1/inventory/inventory/move-orders', '/api/v1/inventory/move-orders'], moveOrderRoutes);

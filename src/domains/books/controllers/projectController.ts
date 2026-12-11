@@ -87,6 +87,9 @@ export const getProjectProfitability = async (req: Request, res: Response) => {
   try {
     const orgId = getOrgId(req);
     const { id } = req.params;
+    if (!mongoose.isValidObjectId(id)) {
+      return res.status(404).json({ success: false, message: 'Project not found' });
+    }
 
     const project = await BooksProject.findOne({
       _id: id,
@@ -226,6 +229,9 @@ export const invoiceProjectTimesheets = async (req: Request, res: Response) => {
   try {
     const orgId = getOrgId(req);
     const { id } = req.params;
+    if (!mongoose.isValidObjectId(id)) {
+      return res.status(404).json({ success: false, message: 'Project not found' });
+    }
 
     const project = await BooksProject.findOne({
       _id: id,
