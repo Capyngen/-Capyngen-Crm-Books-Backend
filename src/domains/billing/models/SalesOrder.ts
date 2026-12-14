@@ -6,6 +6,9 @@ export interface ISalesOrderItem {
   quantity: number;
   rate: number;
   amount: number;
+  taxRate?: number;
+  taxAmount?: number;
+  discountAmount?: number;
   quantityFulfilled?: number;
   isDropShip?: boolean;
 }
@@ -46,6 +49,8 @@ export interface ISalesOrder extends Document {
   // Enterprise Features
   fulfillmentStatus?: 'Unfulfilled' | 'PartiallyFulfilled' | 'Fulfilled';
   backorderOf?: mongoose.Types.ObjectId;
+  returnRevision?: number;
+  shipmentBillingRevision?: number;
 }
 
 const SalesOrderItemSchema = new Schema<ISalesOrderItem>({
@@ -54,6 +59,9 @@ const SalesOrderItemSchema = new Schema<ISalesOrderItem>({
   quantity: { type: Number, required: true, default: 1 },
   rate: { type: Number, required: true, default: 0 },
   amount: { type: Number, required: true, default: 0 },
+  taxRate: { type: Number, min: 0, max: 100 },
+  taxAmount: { type: Number, min: 0 },
+  discountAmount: { type: Number, min: 0 },
   quantityFulfilled: { type: Number, default: 0 },
   isDropShip: { type: Boolean, default: false }
 });
@@ -99,6 +107,8 @@ const SalesOrderSchema = new Schema<ISalesOrder>({
   source: { type: String, enum: ['books', 'billing', 'inventory', 'pos', 'crm', 'system'], default: 'books', index: true },
   crmClientId: { type: String, index: true },
   crmDealId: { type: String, index: true },
+  returnRevision: { type: Number, select: false },
+  shipmentBillingRevision: { type: Number, select: false },
   fulfillmentStatus: { type: String, enum: ['Unfulfilled', 'PartiallyFulfilled', 'Fulfilled'], default: 'Unfulfilled' },
   backorderOf: { type: Schema.Types.ObjectId, ref: 'SalesOrder' }
 }, { timestamps: true });

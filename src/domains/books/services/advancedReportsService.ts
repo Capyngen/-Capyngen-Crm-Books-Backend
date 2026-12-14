@@ -1,3 +1,4 @@
+import { postedGeneralLedger, postedTrialBalance, postedProfitAndLoss, postedBalanceSheet, postedCashFlow } from './PostedLedgerReports';
 import mongoose from 'mongoose';
 import RecurringInvoice from '../../billing/models/RecurringInvoice';
 import RecurringBill from '../../inventory/models/RecurringBill';
@@ -41,9 +42,9 @@ export class AdvancedReportsService {
     const filter = this.getOrgFilter(orgId);
     const [vendors, bills, payments, credits] = await Promise.all([
       Vendor.find(filter).lean(),
-      Bill.find({ ...filter, status: { $nin: ['Draft', 'Void'] } }).lean(),
-      PaymentMade.find({ ...filter, status: { $ne: 'Void' } }).lean(),
-      VendorCredit.find({ ...filter, status: { $ne: 'Void' } }).lean()
+      Bill.find({ ...filter, status: { $nin: ['Draft', 'Pending Approval', 'Void'] } }).lean(),
+      PaymentMade.find({ $and: [filter, { status: { $ne: 'Void' } }, { $or: [{ managedBillSettlement: { $ne: true } }, { status: 'Closed' }] }] }).lean(),
+      VendorCredit.find({ ...filter, status: { $nin: ['Draft', 'Void'] } }).lean()
     ]);
 
     const billedMap: Record<string, number> = {};
@@ -65,7 +66,8 @@ export class AdvancedReportsService {
 
     credits.forEach((cred: any) => {
       const vId = (cred.vendorId?._id || cred.vendorId || cred.vendor?._id || cred.vendor)?.toString() || 'unknown';
-      const credAmt = cred.totalAmount || cred.total || 0;
+      // Applying managed credit already reduced the balance carried by the bill.
+      const credAmt = cred.managedSettlement ? cred.remainingCredits ?? 0 : cred.totalAmount || cred.total || 0;
       balanceMap[vId] = (balanceMap[vId] || 0) - credAmt;
     });
 
@@ -93,9 +95,9 @@ export class AdvancedReportsService {
   static async getPayableDetails(orgId: string) {
     const filter = this.getOrgFilter(orgId);
     const [bills, payments, credits, vendors] = await Promise.all([
-      Bill.find({ ...filter, status: { $nin: ['Draft', 'Void'] } }).lean(),
-      PaymentMade.find({ ...filter, status: { $ne: 'Void' } }).lean(),
-      VendorCredit.find({ ...filter, status: { $ne: 'Void' } }).lean(),
+      Bill.find({ ...filter, status: { $nin: ['Draft', 'Pending Approval', 'Void'] } }).lean(),
+      PaymentMade.find({ $and: [filter, { status: { $ne: 'Void' } }, { $or: [{ managedBillSettlement: { $ne: true } }, { status: 'Closed' }] }] }).lean(),
+      VendorCredit.find({ ...filter, status: { $nin: ['Draft', 'Void'] } }).lean(),
       Vendor.find(filter).lean()
     ]);
 
@@ -150,7 +152,7 @@ export class AdvancedReportsService {
         vendorId: vId,
         vendorName: vName,
         amount: -(c.totalAmount || c.amount || 0),
-        balanceDue: c.remainingCredits !== undefined ? c.remainingCredits : 0,
+        balanceDue: c.managedSettlement ? -(c.remainingCredits ?? 0) : c.remainingCredits ?? 0,
         status: c.status || 'Open'
       };
     });
@@ -212,7 +214,7 @@ export class AdvancedReportsService {
     const filter = this.getOrgFilter(orgId);
     const customers = await Customer.find(filter).lean();
     const invoices = await Invoice.find({ ...filter, status: { $nin: ['Draft', 'Void'] } }).lean();
-    const payments = await PaymentReceived.find(filter).lean();
+    const payments = await PaymentReceived.find({ $and: [filter, { status: { $ne: 'Void' } }] }).lean();
 
     const invoicedMap: Record<string, number> = {};
     const balanceMap: Record<string, number> = {};
@@ -492,7 +494,7 @@ export class AdvancedReportsService {
     const [invoices, credits, payments, customers] = await Promise.all([
       Invoice.find({ ...filter, status: { $ne: 'Void' } }).lean(),
       CreditNote.find({ ...filter, status: { $ne: 'Void' } }).lean(),
-      PaymentReceived.find(filter).lean(),
+      PaymentReceived.find({ $and: [filter, { status: { $ne: 'Void' } }] }).lean(),
       Customer.find(filter).lean()
     ]);
     const customerMap = new Map<string, any>(customers.map((c: any) => [c._id.toString(), c]));
@@ -557,387 +559,15 @@ export class AdvancedReportsService {
   }
 
   static async getProfitAndLoss(orgId: string, startDate?: Date, endDate?: Date) {
-    const filter = this.getOrgFilter(orgId);
-    const dateQuery: any = {};
-    if (startDate) dateQuery.$gte = startDate;
-    if (endDate) dateQuery.$lte = endDate;
-
-    const invFilter: any = { ...filter, status: { $nin: ['Draft', 'Void'] } };
-    if (startDate || endDate) invFilter.invoiceDate = dateQuery;
-    const invoices = await Invoice.find(invFilter).lean();
-    const liveSalesTotal = invoices.reduce((s, inv) => s + (inv.total || inv.balanceDue || 0), 0);
-
-    const billFilter: any = { ...filter, status: { $nin: ['Draft', 'Void'] } };
-    if (startDate || endDate) billFilter.billDate = dateQuery;
-    const [bills, goodsItems] = await Promise.all([
-      Bill.find(billFilter).lean(),
-      Item.find({ ...filter, type: 'goods' }).lean()
-    ]);
-    const livePurchasesTotal = bills.reduce((s, b) => s + (b.totalAmount || b.total || 0), 0);
-    const endingInventoryValue = goodsItems.reduce((sum, i: any) => {
-      const qty = Number(i.stockOnHand ?? i.stock ?? i.currentStock ?? 0);
-      const rate = Number(i.costPrice ?? i.purchaseRate ?? i.purchasePrice ?? i.rate ?? 0);
-      return sum + (Math.max(0, qty) * Math.max(0, rate));
-    }, 0);
-    const liveCogsTotal = Math.max(0, Math.round((livePurchasesTotal - endingInventoryValue) * 100) / 100);
-
-    const expFilter: any = { ...filter, status: { $ne: 'Void' } };
-    if (startDate || endDate) expFilter.date = dateQuery;
-    const [expenses, booksClaims, hrmsClaims] = await Promise.all([
-      Expense.find(expFilter).lean(),
-      EmployeeExpenseClaim.find({ ...filter, status: { $in: ['Finance_Approved', 'Paid'] } }).lean(),
-      HrmsSyncService.getHrmsExpenseClaims(orgId, { approvedOnly: true })
-    ]);
-    let liveExpensesTotal = 0;
-    const expCategoryMap: Record<string, number> = {};
-    expenses.forEach((e: any) => {
-      const amt = e.totalAmount || e.amount || 0;
-      liveExpensesTotal += amt;
-      const cat = e.expenseAccount || e.category || 'General & Administrative';
-      expCategoryMap[cat] = (expCategoryMap[cat] || 0) + amt;
-    });
-    for (const c of [...booksClaims, ...hrmsClaims] as any[]) {
-      const amt = Number(c.netClaimAmount ?? c.totalAmount ?? c.amount ?? 0);
-      liveExpensesTotal += amt;
-      const cat = c.category ? `Employee Expense (${c.category})` : 'Employee Expense Claims';
-      expCategoryMap[cat] = (expCategoryMap[cat] || 0) + amt;
-    }
-
-    // HRMS Payroll (completed records only)
-    let payrollTotal = 0;
-    try {
-      const [hrmsPayroll, nativeBatches] = await Promise.all([
-        HrmsSyncService.getHrmsPayrollRecords(orgId, { onlyCompleted: true }),
-        PayrollBatch.find({ ...filter, status: { $in: ['Approved', 'Disbursed'] } }).lean()
-      ]);
-      if (hrmsPayroll.length > 0) {
-        payrollTotal = hrmsPayroll.reduce((sum: number, r: any) => {
-          const employerCost = Number(r.employerPfContribution || 0) + Number(r.employerEsiContribution || 0) + Number(r.lwfEmployer || 0) + Number(r.employerPfAdminCharges || 0) + Number(r.gratuityProvision || 0);
-          return sum + Number(r.grossSalary || 0) + employerCost;
-        }, 0);
-      } else if (nativeBatches.length > 0) {
-        payrollTotal = nativeBatches.reduce((sum: number, b: any) => sum + Number(b.totalCostToCompany || b.totalGrossPay || 0), 0);
-      }
-    } catch (e) {
-      // ignore
-    }
-
-    const operatingIncome = liveSalesTotal;
-    const grossProfit = operatingIncome - liveCogsTotal;
-    const totalOperatingExpenses = liveExpensesTotal + payrollTotal;
-    const netProfit = grossProfit - totalOperatingExpenses;
-
-    const accounts: any[] = [
-      {
-        accountId: 'income-sales',
-        accountCode: 'INC-4001',
-        accountName: 'Sales Revenue',
-        category: 'Operating Income',
-        amount: liveSalesTotal,
-        balance: liveSalesTotal
-      },
-      {
-        accountId: 'cogs-inventory',
-        accountCode: 'COGS-5001',
-        accountName: 'Direct Cost of Goods Sold (Purchases)',
-        category: 'Cost of Goods Sold',
-        amount: liveCogsTotal,
-        balance: liveCogsTotal
-      }
-    ];
-
-    if (payrollTotal > 0) {
-      accounts.push({
-        accountId: 'salaries-and-employee-expenses',
-        accountCode: 'EXP-5001',
-        accountName: 'Salaries and Employee Expenses',
-        category: 'Operating Expenses',
-        amount: payrollTotal,
-        balance: payrollTotal
-      });
-    }
-
-    Object.entries(expCategoryMap).forEach(([catName, catAmt], idx) => {
-      accounts.push({
-        accountId: `expense-${catName.toLowerCase().replace(/[^a-z0-9]/g, '-')}`,
-        accountCode: `EXP-50${10 + idx}`,
-        accountName: catName,
-        category: 'Operating Expenses',
-        amount: catAmt,
-        balance: catAmt
-      });
-    });
-
-    return {
-      operatingIncome: {
-        total: operatingIncome,
-        breakdown: { 'Sales Revenue': liveSalesTotal }
-      },
-      costOfGoodsSold: {
-        total: liveCogsTotal,
-        breakdown: { 'Direct Cost of Goods Sold': liveCogsTotal }
-      },
-      grossProfit,
-      operatingExpenses: {
-        total: totalOperatingExpenses,
-        breakdown: {
-          ...(payrollTotal > 0 ? { 'Salaries and Employee Expenses': payrollTotal } : {}),
-          ...expCategoryMap
-        }
-      },
-      netProfit,
-      accounts,
-      details: {
-        revenueAccounts: [{ accountName: 'Sales Revenue', balance: liveSalesTotal, code: 'INC-4001' }],
-        cogsAccounts: [{ accountName: 'Direct Cost of Goods Sold (Purchases)', balance: liveCogsTotal, code: 'COGS-5001' }],
-        expenseAccounts: [
-          ...(payrollTotal > 0 ? [{ accountName: 'Salaries and Employee Expenses', balance: payrollTotal, code: 'EXP-5001' }] : []),
-          ...Object.entries(expCategoryMap).map(([k, v], idx) => ({ accountName: k, balance: v, code: `EXP-50${10 + idx}` }))
-        ]
-      }
-    };
+    return postedProfitAndLoss(orgId, startDate, endDate);
   }
 
   static async getBalanceSheet(orgId: string, startDate?: Date, endDate?: Date) {
-    const filter = this.getOrgFilter(orgId);
-
-    // 1. Accounts Receivable: Unpaid & Partially paid Invoices
-    const invoices = await Invoice.find({ ...filter, status: { $nin: ['Draft', 'Void'] } }).lean();
-    const accountsReceivable = invoices.reduce((sum, inv) => {
-      const bal = inv.balanceDue !== undefined ? inv.balanceDue : (inv.status === 'Paid' ? 0 : (inv.total || 0));
-      return sum + Math.max(0, bal);
-    }, 0);
-
-    // 2. Accounts Payable: Unpaid & Partially paid Bills
-    const bills = await Bill.find({ ...filter, status: { $nin: ['Draft', 'Void'] } }).lean();
-    const accountsPayable = bills.reduce((sum, b) => {
-      const bal = b.balanceDue !== undefined ? b.balanceDue : (b.status === 'Paid' ? 0 : (b.totalAmount || b.total || 0));
-      return sum + Math.max(0, bal);
-    }, 0);
-
-    // 3. Inventory Asset: Goods stock * cost/purchase rate
-    const items = await Item.find({ ...filter, type: 'goods' }).lean();
-    const inventoryAsset = Math.round(items.reduce((sum, i: any) => {
-      const qty = Number(i.stockOnHand ?? i.stock ?? i.currentStock ?? 0);
-      const rate = Number(i.costPrice ?? i.purchaseRate ?? i.purchasePrice ?? i.rate ?? 0);
-      return sum + (Math.max(0, qty) * Math.max(0, rate));
-    }, 0) * 100) / 100;
-
-    // 4. Cash and Bank + Accrued Payroll / Employee Claims Liabilities
-    const paymentsReceived = await PaymentReceived.find(filter).lean();
-    const totalPaymentsReceived = paymentsReceived.reduce((sum, p) => sum + (p.amount || 0), 0);
-
-    const paymentsMade = await PaymentMade.find(filter).lean();
-    const totalPaymentsMade = paymentsMade.reduce((sum, p) => sum + (p.amount || 0), 0);
-
-    const expenses = await Expense.find({ ...filter, status: { $ne: 'Void' } }).lean();
-    const totalExpenses = expenses.reduce((sum, e: any) => sum + (e.totalAmount || e.amount || 0), 0);
-
-    const [hrmsPayroll, hrmsClaims, nativeBatches, booksClaims] = await Promise.all([
-      HrmsSyncService.getHrmsPayrollRecords(orgId, { onlyCompleted: true }),
-      HrmsSyncService.getHrmsExpenseClaims(orgId, { approvedOnly: true }),
-      PayrollBatch.find({ ...filter, status: { $in: ['Approved', 'Disbursed'] } }).lean(),
-      EmployeeExpenseClaim.find({ ...filter, status: { $in: ['Finance_Approved', 'Paid'] } }).lean()
-    ]);
-
-    let payrollLiability = 0;
-    let payrollPaidCash = 0;
-    if (hrmsPayroll.length > 0) {
-      for (const r of hrmsPayroll as any[]) {
-        const employerCost = Number(r.employerPfContribution || 0) + Number(r.employerEsiContribution || 0) + Number(r.lwfEmployer || 0) + Number(r.employerPfAdminCharges || 0) + Number(r.gratuityProvision || 0);
-        const totalCost = Number(r.grossSalary || 0) + employerCost;
-        if (String(r.status || '').toLowerCase() === 'paid') payrollPaidCash += totalCost;
-        else payrollLiability += totalCost;
-      }
-    } else {
-      for (const b of nativeBatches as any[]) {
-        const totalCost = Number(b.totalCostToCompany || b.totalGrossPay || 0);
-        if (b.status === 'Disbursed') payrollPaidCash += totalCost;
-        else payrollLiability += totalCost;
-      }
-    }
-
-    let claimsLiability = 0;
-    let claimsPaidCash = 0;
-    for (const c of [...booksClaims, ...hrmsClaims] as any[]) {
-      const amt = Number(c.netClaimAmount ?? c.totalAmount ?? c.amount ?? 0);
-      if (c.status === 'Paid') claimsPaidCash += amt;
-      else claimsLiability += amt;
-    }
-
-    const calculatedCash = totalPaymentsReceived - totalPaymentsMade - totalExpenses - payrollPaidCash - claimsPaidCash;
-    const cashAndBank = Math.round(calculatedCash * 100) / 100;
-
-    // Total Assets
-    const totalAssets = Math.round((cashAndBank + accountsReceivable + inventoryAsset) * 100) / 100;
-
-    // Total Liabilities
-    const totalPayablesWithAccruals = Math.round((accountsPayable + payrollLiability + claimsLiability) * 100) / 100;
-    const totalLiabilities = totalPayablesWithAccruals;
-
-    // Retained Earnings (Net profit from P&L)
-    const pl = await this.getProfitAndLoss(orgId, startDate, endDate);
-    const retainedEarnings = Math.round(pl.netProfit * 100) / 100;
-
-    // Owner Equity to balance: Assets = Liabilities + Equity
-    const totalEquity = Math.round((totalAssets - totalLiabilities) * 100) / 100;
-    const ownerEquity = Math.round((totalEquity - retainedEarnings) * 100) / 100;
-
-    const totalLiabilitiesAndEquity = Math.round((totalLiabilities + totalEquity) * 100) / 100;
-
-    const accounts: any[] = [
-      {
-        accountId: 'asset-cash-bank',
-        accountCode: 'AST-1010',
-        accountName: 'Cash and Cash Equivalents',
-        category: 'Asset',
-        subCategory: 'Current Asset',
-        balance: cashAndBank
-      },
-      {
-        accountId: 'asset-accounts-receivable',
-        accountCode: 'AST-1020',
-        accountName: 'Accounts Receivable',
-        category: 'Asset',
-        subCategory: 'Current Asset',
-        balance: accountsReceivable
-      },
-      {
-        accountId: 'asset-inventory',
-        accountCode: 'AST-1030',
-        accountName: 'Inventory Asset',
-        category: 'Asset',
-        subCategory: 'Current Asset',
-        balance: inventoryAsset
-      },
-      {
-        accountId: 'liability-accounts-payable',
-        accountCode: 'LIAB-2010',
-        accountName: 'Accounts Payable',
-        category: 'Liability',
-        subCategory: 'Current Liability',
-        balance: accountsPayable
-      },
-      {
-        accountId: 'equity-owner',
-        accountCode: 'EQ-3010',
-        accountName: "Owner's Equity & Capital",
-        category: 'Equity',
-        subCategory: 'Capital',
-        balance: ownerEquity
-      },
-      {
-        accountId: 'equity-retained-earnings',
-        accountCode: 'EQ-3020',
-        accountName: 'Retained Earnings (Current Year)',
-        category: 'Equity',
-        subCategory: 'Retained Earnings',
-        balance: retainedEarnings
-      }
-    ];
-
-    return {
-      totalAssets,
-      totalLiabilities,
-      totalEquity,
-      totalLiabilitiesAndEquity,
-      assets: {
-        total: totalAssets,
-        currentAssets: totalAssets,
-        fixedAssets: 0,
-        cashAndCashEquivalents: cashAndBank,
-        accountsReceivable,
-        inventoryAsset,
-        accounts: accounts.filter(a => a.category === 'Asset')
-      },
-      liabilities: {
-        total: totalLiabilities,
-        currentLiabilities: totalLiabilities,
-        longTermLiabilities: 0,
-        accountsPayable,
-        accounts: accounts.filter(a => a.category === 'Liability')
-      },
-      equity: {
-        total: totalEquity,
-        ownerEquity,
-        retainedEarnings,
-        accounts: accounts.filter(a => a.category === 'Equity')
-      },
-      accounts
-    };
+    return postedBalanceSheet(orgId, endDate);
   }
 
   static async getCashFlowStatement(orgId: string, startDate?: Date, endDate?: Date) {
-    const filter = this.getOrgFilter(orgId);
-
-    // Inflows from PaymentReceived
-    const paymentsReceived = await PaymentReceived.find(filter).lean();
-    const customerReceipts = paymentsReceived.reduce((sum, p) => sum + (p.amount || 0), 0);
-
-    // Outflows from PaymentMade and Expenses
-    const paymentsMade = await PaymentMade.find(filter).lean();
-    const vendorPayments = paymentsMade.reduce((sum, p) => sum + (p.amount || 0), 0);
-
-    const expenses = await Expense.find({ ...filter, status: { $ne: 'Void' } }).lean();
-    const operatingExpenses = expenses.reduce((sum, e: any) => sum + (e.totalAmount || e.amount || 0), 0);
-
-    const operatingInflows = customerReceipts;
-    const operatingOutflows = vendorPayments + operatingExpenses;
-    const netOperatingCash = operatingInflows - operatingOutflows;
-
-    const netInvestingCash = 0;
-    const netFinancingCash = 0;
-
-    const beginningCash = 0;
-    const netCashFlow = netOperatingCash + netInvestingCash + netFinancingCash;
-    const endingCash = Math.max(0, beginningCash + netCashFlow);
-
-    const items: any[] = [
-      {
-        accountId: 'cash-inflow-customers',
-        accountName: 'Cash Inflow: Customer Collections',
-        activityType: 'Operating',
-        inflow: operatingInflows,
-        outflow: 0,
-        netAmount: operatingInflows
-      },
-      {
-        accountId: 'cash-outflow-vendors',
-        accountName: 'Cash Outflow: Vendor Payments',
-        activityType: 'Operating',
-        inflow: 0,
-        outflow: vendorPayments,
-        netAmount: -vendorPayments
-      },
-      {
-        accountId: 'cash-outflow-expenses',
-        accountName: 'Cash Outflow: Operating Expenses',
-        activityType: 'Operating',
-        inflow: 0,
-        outflow: operatingExpenses,
-        netAmount: -operatingExpenses
-      }
-    ];
-
-    return {
-      beginningCash,
-      netCashFlow,
-      endingCash,
-      operations: {
-        total: netOperatingCash,
-        items
-      },
-      investing: {
-        total: netInvestingCash,
-        items: []
-      },
-      financing: {
-        total: netFinancingCash,
-        items: []
-      },
-      items,
-      accounts: items
-    };
+    return postedCashFlow(orgId, startDate, endDate);
   }
 
   static async getHorizontalPL(orgId: string) {
@@ -1099,384 +729,36 @@ export class AdvancedReportsService {
   }
 
   static async getTrialBalance(orgId: string, startDate?: Date, endDate?: Date) {
-    const bs = await this.getBalanceSheet(orgId, startDate, endDate);
-    const pl = await this.getProfitAndLoss(orgId, startDate, endDate);
-
-    const accounts: any[] = [];
-
-    // 1. Assets
-    bs.accounts.filter((a: any) => a.category === 'Asset').forEach((a: any) => {
-      accounts.push({
-        accountId: a.accountId,
-        accountCode: a.accountCode,
-        accountName: a.accountName,
-        accountType: 'Asset',
-        debit: Math.max(0, a.balance),
-        credit: a.balance < 0 ? Math.abs(a.balance) : 0,
-        netBalance: a.balance
-      });
-    });
-
-    // 2. Liabilities
-    bs.accounts.filter((a: any) => a.category === 'Liability').forEach((a: any) => {
-      accounts.push({
-        accountId: a.accountId,
-        accountCode: a.accountCode,
-        accountName: a.accountName,
-        accountType: 'Liability',
-        debit: a.balance < 0 ? Math.abs(a.balance) : 0,
-        credit: Math.max(0, a.balance),
-        netBalance: -a.balance
-      });
-    });
-
-    // 3. Owner's Equity (Capital)
-    const ownerEq = bs.equity.ownerEquity;
-    accounts.push({
-      accountId: 'equity-owner',
-      accountCode: 'EQ-3010',
-      accountName: "Owner's Equity & Capital",
-      accountType: 'Equity',
-      debit: ownerEq < 0 ? Math.abs(ownerEq) : 0,
-      credit: Math.max(0, ownerEq),
-      netBalance: -ownerEq
-    });
-
-    // 4. Sales Revenue
-    const salesAmt = pl.operatingIncome.total;
-    accounts.push({
-      accountId: 'income-sales',
-      accountCode: 'INC-4001',
-      accountName: 'Sales Revenue',
-      accountType: 'Income',
-      debit: 0,
-      credit: salesAmt,
-      netBalance: -salesAmt
-    });
-
-    // 5. COGS
-    const cogsAmt = pl.costOfGoodsSold.total;
-    accounts.push({
-      accountId: 'cogs-inventory',
-      accountCode: 'COGS-5001',
-      accountName: 'Direct Cost of Goods Sold (Purchases)',
-      accountType: 'Expense',
-      debit: cogsAmt,
-      credit: 0,
-      netBalance: cogsAmt
-    });
-
-    // 6. Operating Expenses
-    pl.accounts.filter((a: any) => a.category === 'Operating Expenses').forEach((a: any) => {
-      accounts.push({
-        accountId: a.accountId,
-        accountCode: a.accountCode,
-        accountName: a.accountName,
-        accountType: 'Expense',
-        debit: a.amount,
-        credit: 0,
-        netBalance: a.amount
-      });
-    });
-
-    const totalDebit = Math.round(accounts.reduce((s, a) => s + (a.debit || 0), 0) * 100) / 100;
-    const totalCredit = Math.round(accounts.reduce((s, a) => s + (a.credit || 0), 0) * 100) / 100;
-    const difference = Math.round(Math.abs(totalDebit - totalCredit) * 100) / 100;
-
-    return {
-      totalDebit,
-      totalCredit,
-      difference,
-      accounts,
-      rows: accounts,
-      items: accounts
-    };
+    return postedTrialBalance(orgId, startDate, endDate);
   }
 
   static async getGeneralLedger(orgId: string) {
-    const filter = this.getOrgFilter(orgId);
-    const entries: any[] = [];
-
-    // 1. Invoices
-    const invoices = await Invoice.find({ ...filter, status: { $nin: ['Draft', 'Void'] } }).lean();
-    invoices.forEach(inv => {
-      const amt = inv.total || 0;
-      entries.push({
-        date: inv.invoiceDate ? new Date(inv.invoiceDate).toISOString().split('T')[0] : '2026-01-01',
-        accountId: 'asset-accounts-receivable',
-        accountCode: 'AST-1020',
-        accountName: 'Accounts Receivable',
-        transactionType: 'Invoice',
-        transactionNumber: inv.invoiceNumber,
-        reference: inv.referenceNumber || inv.orderNumber || '',
-        description: `Invoice ${inv.invoiceNumber}`,
-        debit: amt,
-        credit: 0,
-        runningBalance: amt
-      });
-      entries.push({
-        date: inv.invoiceDate ? new Date(inv.invoiceDate).toISOString().split('T')[0] : '2026-01-01',
-        accountId: 'income-sales',
-        accountCode: 'INC-4001',
-        accountName: 'Sales Revenue',
-        transactionType: 'Invoice',
-        transactionNumber: inv.invoiceNumber,
-        reference: inv.referenceNumber || inv.orderNumber || '',
-        description: `Revenue from Invoice ${inv.invoiceNumber}`,
-        debit: 0,
-        credit: amt,
-        runningBalance: amt
-      });
-    });
-
-    // 2. Bills
-    const bills = await Bill.find({ ...filter, status: { $nin: ['Draft', 'Void'] } }).lean();
-    bills.forEach(b => {
-      const amt = b.totalAmount || b.total || 0;
-      entries.push({
-        date: b.billDate ? new Date(b.billDate).toISOString().split('T')[0] : '2026-01-01',
-        accountId: 'cogs-inventory',
-        accountCode: 'COGS-5001',
-        accountName: 'Direct Cost of Goods Sold (Purchases)',
-        transactionType: 'Bill',
-        transactionNumber: b.billNumber,
-        reference: b.orderNumber || '',
-        description: `Vendor Bill ${b.billNumber}`,
-        debit: amt,
-        credit: 0,
-        runningBalance: amt
-      });
-      entries.push({
-        date: b.billDate ? new Date(b.billDate).toISOString().split('T')[0] : '2026-01-01',
-        accountId: 'liability-accounts-payable',
-        accountCode: 'LIAB-2010',
-        accountName: 'Accounts Payable',
-        transactionType: 'Bill',
-        transactionNumber: b.billNumber,
-        reference: b.orderNumber || '',
-        description: `Bill ${b.billNumber} Payable`,
-        debit: 0,
-        credit: amt,
-        runningBalance: amt
-      });
-    });
-
-    // 3. Payments Received
-    const paymentsReceived = await PaymentReceived.find(filter).lean();
-    paymentsReceived.forEach(p => {
-      const amt = p.amount || 0;
-      entries.push({
-        date: p.paymentDate ? new Date(p.paymentDate).toISOString().split('T')[0] : '2026-01-01',
-        accountId: 'asset-cash-bank',
-        accountCode: 'AST-1010',
-        accountName: 'Cash and Cash Equivalents',
-        transactionType: 'Payment Received',
-        transactionNumber: p.paymentNumber,
-        reference: p.referenceNumber || '',
-        description: `Customer payment received ${p.paymentNumber}`,
-        debit: amt,
-        credit: 0,
-        runningBalance: amt
-      });
-      entries.push({
-        date: p.paymentDate ? new Date(p.paymentDate).toISOString().split('T')[0] : '2026-01-01',
-        accountId: 'asset-accounts-receivable',
-        accountCode: 'AST-1020',
-        accountName: 'Accounts Receivable',
-        transactionType: 'Payment Received',
-        transactionNumber: p.paymentNumber,
-        reference: p.referenceNumber || '',
-        description: `Collection against receivable ${p.paymentNumber}`,
-        debit: 0,
-        credit: amt,
-        runningBalance: -amt
-      });
-    });
-
-    // 4. Payments Made
-    const paymentsMade = await PaymentMade.find(filter).lean();
-    paymentsMade.forEach(p => {
-      const amt = p.amount || 0;
-      entries.push({
-        date: p.paymentDate ? new Date(p.paymentDate).toISOString().split('T')[0] : '2026-01-01',
-        accountId: 'liability-accounts-payable',
-        accountCode: 'LIAB-2010',
-        accountName: 'Accounts Payable',
-        transactionType: 'Payment Made',
-        transactionNumber: p.paymentNumber,
-        reference: p.referenceNumber || '',
-        description: `Vendor payment ${p.paymentNumber}`,
-        debit: amt,
-        credit: 0,
-        runningBalance: amt
-      });
-      entries.push({
-        date: p.paymentDate ? new Date(p.paymentDate).toISOString().split('T')[0] : '2026-01-01',
-        accountId: 'asset-cash-bank',
-        accountCode: 'AST-1010',
-        accountName: 'Cash and Cash Equivalents',
-        transactionType: 'Payment Made',
-        transactionNumber: p.paymentNumber,
-        reference: p.referenceNumber || '',
-        description: `Disbursement from bank ${p.paymentNumber}`,
-        debit: 0,
-        credit: amt,
-        runningBalance: -amt
-      });
-    });
-
-    // 5. Expenses
-    const expenses = await Expense.find({ ...filter, status: { $ne: 'Void' } }).lean();
-    expenses.forEach((e: any) => {
-      const amt = e.totalAmount || e.amount || 0;
-      const cat = e.expenseAccount || e.category || 'General & Administrative';
-      const accId = `expense-${cat.toLowerCase().replace(/[^a-z0-9]/g, '-')}`;
-      entries.push({
-        date: e.date ? new Date(e.date).toISOString().split('T')[0] : '2026-01-01',
-        accountId: accId,
-        accountCode: 'EXP-5010',
-        accountName: cat,
-        transactionType: 'Expense',
-        transactionNumber: e.reference || 'EXP',
-        reference: e.reference || '',
-        description: e.notes || `Operating Expense: ${cat}`,
-        debit: amt,
-        credit: 0,
-        runningBalance: amt
-      });
-      entries.push({
-        date: e.date ? new Date(e.date).toISOString().split('T')[0] : '2026-01-01',
-        accountId: 'asset-cash-bank',
-        accountCode: 'AST-1010',
-        accountName: 'Cash and Cash Equivalents',
-        transactionType: 'Expense',
-        transactionNumber: e.reference || 'EXP',
-        reference: e.reference || '',
-        description: `Paid for ${cat}`,
-        debit: 0,
-        credit: amt,
-        runningBalance: -amt
-      });
-    });
-
-    entries.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-
-    const totalDebit = entries.reduce((s, e) => s + (e.debit || 0), 0);
-    const totalCredit = entries.reduce((s, e) => s + (e.credit || 0), 0);
-
-    return {
-      totalTransactions: entries.length,
-      totalDebit,
-      totalCredit,
-      netMovement: totalDebit - totalCredit,
-      entries,
-      transactions: entries
-    };
+    return postedGeneralLedger(orgId);
   }
 
   static async getJournalReport(orgId: string) {
-    const filter = this.getOrgFilter(orgId);
-    const journals: any[] = [];
-    const entries: any[] = [];
-
-    // Query posted manual journals
-    const dbJournals: any[] = await Journal.find({ ...filter, status: { $ne: 'Void' } }).lean();
-    dbJournals.forEach((j: any) => {
-      const lineItems = (j.lineItems || []).map((li: any, idx: number) => ({
-        _id: `${j._id}-${idx}`,
-        accountId: li.account,
-        accountCode: 'JN-ACC',
-        accountName: li.account,
-        description: li.description || j.notes,
-        debit: Number(li.debits || 0),
-        credit: Number(li.credits || 0)
-      }));
-
-      journals.push({
-        _id: j._id,
-        journalId: j._id,
-        journalNumber: j.journalNumber,
-        date: j.date ? new Date(j.date).toISOString().split('T')[0] : '2026-01-01',
-        reference: j.referenceNumber || '',
-        notes: j.notes,
-        status: j.status,
-        totalDebit: j.total,
-        totalCredit: j.total,
-        isBalanced: true,
-        lineItems
-      });
-
-      lineItems.forEach((li: any) => {
-        entries.push({
-          journalId: j._id,
-          journalNumber: j.journalNumber,
-          date: j.date ? new Date(j.date).toISOString().split('T')[0] : '2026-01-01',
-          reference: j.referenceNumber,
-          notes: j.notes,
-          ...li
-        });
-      });
-    });
-
-    // Also synthesize balanced vouchers for posted Invoices & Bills
-    const invoices = await Invoice.find({ ...filter, status: { $nin: ['Draft', 'Void'] } }).limit(20).lean();
-    invoices.forEach(inv => {
-      const amt = inv.total || 0;
-      const jNum = `JV-INV-${inv.invoiceNumber}`;
-      const dateStr = inv.invoiceDate ? new Date(inv.invoiceDate).toISOString().split('T')[0] : '2026-01-01';
-      const lines = [
-        {
-          accountId: 'asset-accounts-receivable',
-          accountCode: 'AST-1020',
-          accountName: 'Accounts Receivable',
-          description: `Receivable from ${inv.invoiceNumber}`,
-          debit: amt,
-          credit: 0
-        },
-        {
-          accountId: 'income-sales',
-          accountCode: 'INC-4001',
-          accountName: 'Sales Revenue',
-          description: `Sales revenue for ${inv.invoiceNumber}`,
-          debit: 0,
-          credit: amt
-        }
-      ];
-
-      journals.push({
-        journalId: `j-${inv._id}`,
-        journalNumber: jNum,
-        date: dateStr,
-        reference: inv.invoiceNumber,
-        notes: `Sales Invoice ${inv.invoiceNumber}`,
-        status: 'Posted',
-        totalDebit: amt,
-        totalCredit: amt,
-        isBalanced: true,
-        lineItems: lines
-      });
-
-      lines.forEach(li => {
-        entries.push({
-          journalId: `j-${inv._id}`,
-          journalNumber: jNum,
-          date: dateStr,
-          reference: inv.invoiceNumber,
-          notes: `Sales Invoice ${inv.invoiceNumber}`,
-          ...li
-        });
-      });
-    });
-
-    const totalDebit = journals.reduce((s, j) => s + (j.totalDebit || 0), 0);
-    const totalCredit = journals.reduce((s, j) => s + (j.totalCredit || 0), 0);
-
+    const ledger = await postedGeneralLedger(orgId);
+    const grouped = new Map<string, {
+      _id: string; journalNumber: string; date: string; reference: string;
+      status: string; totalDebit: number; totalCredit: number; isBalanced: boolean;
+      lineItems: typeof ledger.entries;
+    }>();
+    for (const row of ledger.entries) {
+      const journal = grouped.get(row.ledgerEntryId) || {
+        _id: row.ledgerEntryId, journalNumber: row.transactionNumber,
+        date: row.date, reference: row.reference, status: 'Posted',
+        totalDebit: 0, totalCredit: 0, isBalanced: true, lineItems: [] as typeof ledger.entries
+      };
+      journal.lineItems.push(row);
+      journal.totalDebit = Math.round((journal.totalDebit + row.debit) * 100) / 100;
+      journal.totalCredit = Math.round((journal.totalCredit + row.credit) * 100) / 100;
+      grouped.set(row.ledgerEntryId, journal);
+    }
     return {
-      totalJournals: journals.length,
-      totalDebit,
-      totalCredit,
-      journals,
-      entries
+      currency: ledger.currency, basis: ledger.basis,
+      totalJournals: grouped.size, totalDebit: ledger.totalDebit, totalCredit: ledger.totalCredit,
+      journals: [...grouped.values()],
+      entries: ledger.entries.map(row => ({ ...row, journalNumber: row.transactionNumber }))
     };
   }
 
@@ -1728,12 +1010,8 @@ export class AdvancedReportsService {
     return Array.from(map.values()).sort((a, b) => b.grossProfit - a.grossProfit);
   }
   static async getInventoryValuation(orgId: string) {
-    try {
-      const { InventoryValuationService } = await import('../../inventory/services/InventoryValuationService');
-      return await InventoryValuationService.getValuationReport(orgId);
-    } catch (e) {
-      return [];
-    }
+    const { InventoryValuationService } = await import('../../inventory/services/InventoryValuationService');
+    return InventoryValuationService.getValuationReport(orgId);
   }
 
   static async getFifoCostLotTracking(orgId: string) {
@@ -2203,7 +1481,7 @@ export class AdvancedReportsService {
       AuditLog.find(filter).sort({ createdAt: -1 }).limit(50).lean(),
       Invoice.find(filter).sort({ createdAt: -1 }).limit(20).lean(),
       Bill.find(filter).sort({ createdAt: -1 }).limit(20).lean(),
-      PaymentReceived.find(filter).sort({ createdAt: -1 }).limit(20).lean()
+      PaymentReceived.find({ $and: [filter, { status: { $ne: 'Void' } }] }).sort({ createdAt: -1 }).limit(20).lean()
     ]);
 
     const feed: any[] = [];
@@ -2933,7 +2211,7 @@ export class AdvancedReportsService {
       if (endDate) query.paymentDate.$lte = new Date(endDate);
     }
     const [payments, customers] = await Promise.all([
-      PaymentReceived.find(query).lean(),
+      PaymentReceived.find({ $and: [query, { status: { $ne: 'Void' } }] }).lean(),
       Customer.find(filter).lean()
     ]);
     const custMap = new Map<string, string>();
@@ -2970,7 +2248,7 @@ export class AdvancedReportsService {
       if (endDate) query.paymentDate.$lte = new Date(endDate);
     }
     const [payments, customers, invoices] = await Promise.all([
-      PaymentReceived.find(query).lean(),
+      PaymentReceived.find({ $and: [query, { status: { $ne: 'Void' } }] }).lean(),
       Customer.find(filter).lean(),
       Invoice.find(filter).lean()
     ]);

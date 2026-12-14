@@ -1,0 +1,17 @@
+import { Router } from 'express';
+import { removeCostCorrectionDraft, getCostCorrectionOptions, getCostCorrectionGraph, saveCostCorrection, approveCostCorrection, reverseStockSource, getStockSourceOptions, saveStockSourceAccounting, getStockAccountingPreview, saveStockAccountingReview, getReturnAccountingPreview, saveReturnAccounting, reverseReturnAccounting } from '../controllers/inventoryCostAccountingController';
+const router = Router();
+router.get('/corrections', getCostCorrectionOptions);
+router.get('/corrections/graph', getCostCorrectionGraph);
+router.post('/corrections', saveCostCorrection);
+router.post('/corrections/:id/apply', approveCostCorrection);
+router.delete('/corrections/:id', removeCostCorrectionDraft);
+router.get('/sources', getStockSourceOptions);
+router.post('/sources', saveStockSourceAccounting);
+router.post('/sources/:id/reverse', reverseStockSource);
+router.get('/reconciliation', getStockAccountingPreview);
+router.post('/reconciliation/reviews', saveStockAccountingReview);
+router.get('/returns/:returnId', getReturnAccountingPreview);
+router.post('/returns/:returnId', saveReturnAccounting);
+router.post('/returns/:returnId/:id/reverse', reverseReturnAccounting);
+export default router;

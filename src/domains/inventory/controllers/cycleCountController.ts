@@ -1,228 +1,88 @@
-import { Request, Response, NextFunction } from 'express';
+import mongoose from 'mongoose';
+import type { Request, Response, NextFunction } from 'express';
 import CycleCount from '../models/CycleCount';
-import Item from '../models/Item';
+import Item, { type IItem } from '../models/Item';
 import InventoryAdjustment from '../models/InventoryAdjustment';
-import { PostingEngine } from '../../books/services/PostingEngine';
-import { requestContext } from '../../../context';
-
-// @desc    Get all cycle counts
-// @route   GET /api/v1/books/inventory/cycle-counts
+import { getWorkspaceActor } from '../../../core/services/workspaceActor';
+import { buildTenantFilter, scopedIdFilter } from '../../../core/utils/tenantFilter';
+import { activeTransferWarehouse, assertActiveStorageBin, binStock } from '../services/WarehouseTransferService';
+import { lockAccountingState } from '../../books/services/accountingState';
+const fail = (message: string, statusCode = 409) => Object.assign(new Error(message), { statusCode });
+const scope = (req: Request) => String((req as any).org?._id || '');
+function visible(record: any) {
+  const data = record.toObject ? record.toObject() : record;
+  if (data.isBlindCount && ['Draft', 'In Progress'].includes(data.status)) data.lines = data.lines.map((line: any) => ({ ...line, systemQuantity: null, varianceQuantity: null, unitCost: null, varianceValue: null }));
+  return data;
+}
 export const getCycleCounts = async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const orgId = (req as any).org?._id?.toString() || requestContext.getStore()?.orgId || req.body.orgId;
-    const filter = orgId ? { $or: [{ companyId: orgId }, { orgId }] } : {};
-    const docs = await CycleCount.find(filter)
-      .populate('warehouseId', 'name code')
-      .sort({ createdAt: -1 });
-    res.status(200).json({ success: true, count: docs.length, data: docs });
-  } catch (error) { next(error); }
+  try { const docs = await CycleCount.find(buildTenantFilter(req)).populate({ path: 'warehouseId', match: buildTenantFilter(req), select: 'name code' }).sort({ createdAt: -1 }); res.json({ success: true, data: docs.map(visible) }); } catch (error) { next(error); }
 };
-
-// @desc    Get single cycle count
-// @route   GET /api/v1/books/inventory/cycle-counts/:id
 export const getCycleCountById = async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const orgId = (req as any).org?._id?.toString() || requestContext.getStore()?.orgId || req.body.orgId;
-    const filter: any = { _id: req.params.id };
-    if (orgId) filter.$or = [{ companyId: orgId }, { orgId }];
-    const doc = await CycleCount.findOne(filter)
-      .populate('warehouseId', 'name code')
-      .populate('lines.item', 'name sku unit');
-    if (!doc) return res.status(404).json({ success: false, message: 'Cycle count not found' });
-    res.status(200).json({ success: true, data: doc });
+  try { const doc = await CycleCount.findOne(scopedIdFilter(String(req.params.id), req)).populate({ path: 'warehouseId', match: buildTenantFilter(req), select: 'name code' }).populate({ path: 'lines.item', match: buildTenantFilter(req), select: 'name sku unit' });
+    if (!doc) throw fail('Cycle count not found', 404); res.json({ success: true, data: visible(doc) });
   } catch (error) { next(error); }
 };
-
-// @desc    Create new cycle count audit
-// @route   POST /api/v1/books/inventory/cycle-counts
 export const createCycleCount = async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const orgId = (req as any).org?._id?.toString() || requestContext.getStore()?.orgId || req.body.orgId;
-    const warehouseId = req.body.warehouseId;
-
-    let countNumber = req.body.countNumber;
-    if (!countNumber) {
-      const count = await CycleCount.countDocuments({ $or: [{ orgId }, { companyId: orgId }] });
-      countNumber = `CC-${String(count + 1).padStart(5, '0')}`;
-    }
-
-    let lines = req.body.lines || [];
-
-    // If lines not manually passed, auto-populate from warehouse items
-    if (lines.length === 0 && warehouseId) {
-      const itemFilter: any = { type: 'goods' };
-      if (orgId) itemFilter.$or = [{ companyId: orgId }, { orgId }];
-      const items = await Item.find(itemFilter).lean();
-
-      lines = items.map((it: any) => {
-        const whStock = it.warehouseStock?.find((ws: any) => ws.warehouse?.toString() === warehouseId.toString());
-        const systemQty = whStock ? Number(whStock.stockOnHand || 0) : Number(it.stock || 0);
-        const rate = Number(it.purchaseRate || 0);
-
-        return {
-          item: it._id,
-          itemName: it.name,
-          sku: it.sku || '',
-          bin: whStock?.bin || '',
-          systemQuantity: systemQty,
-          countedQuantity: 0,
-          varianceQuantity: -systemQty,
-          unitCost: rate,
-          varianceValue: -(systemQty * rate),
-          notes: ''
-        };
-      });
-    }
-
-    const doc = await CycleCount.create({
-      ...req.body,
-      countNumber,
-      lines,
-      status: req.body.status || 'Draft',
-      companyId: orgId,
-      orgId
+  try { const orgId = scope(req), actor = orgId ? await getWorkspaceActor(req, orgId) : null; if (!actor) throw fail('Verified actor is required', 401);
+    const warehouse = await activeTransferWarehouse(orgId, req.body.warehouseId);
+    const items: IItem[] = await Item.find({ ...buildTenantFilter(orgId), type: 'goods', ...(Array.isArray(req.body.lines) && req.body.lines.length ? { _id: { $in: req.body.lines.map((row: any) => row.item?._id || row.item || row.itemId) } } : { 'warehouseStock.warehouse': warehouse._id }) });
+    const selected = req.body.lines || [];
+    const lines = items.flatMap(item => {
+      const locations = selected.length ? selected.filter((row: any) => String(row.item?._id || row.item || row.itemId) === String(item._id)).map((row: any) => String(row.bin || '')) : (item.warehouseStock || []).filter(row => String(row.warehouse) === String(warehouse._id)).map(row => row.bin || '');
+      return [...new Set<string>(locations)].map(bin => { assertActiveStorageBin(warehouse, bin); const stock = binStock(item, String(warehouse._id), bin)?.stockOnHand || 0;
+        return { item: item._id, itemName: item.name, sku: item.sku, bin, systemQuantity: stock, countedQuantity: 0, varianceQuantity: 0, unitCost: null, varianceValue: null, countRecorded: false }; });
     });
-
-    res.status(201).json({ success: true, data: doc });
+    if (!lines.length || lines.length > 1000) throw fail('Select between 1 and 1000 actual item/bin count positions', 400);
+    const id = new mongoose.Types.ObjectId();
+    const doc = await new CycleCount({ _id: id, orgId, companyId: orgId, countNumber: req.body.countNumber || 'CC-' + String(id).slice(-12).toUpperCase(), date: req.body.date || new Date(),
+      warehouseId: warehouse._id, countType: req.body.countType || 'Spot Count', isBlindCount: req.body.isBlindCount !== false, assignedTo: req.body.assignedTo, notes: req.body.notes, status: 'In Progress', lines }).save();
+    res.status(201).json({ success: true, data: visible(doc) });
   } catch (error) { next(error); }
 };
-
-// @desc    Submit counted physical quantities
-// @route   POST /api/v1/books/inventory/cycle-counts/:id/submit
 export const submitCountResults = async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const orgId = (req as any).org?._id?.toString() || requestContext.getStore()?.orgId;
-    const filter: any = { _id: req.params.id };
-    if (orgId) filter.$or = [{ companyId: orgId }, { orgId }];
-
-    const doc = await CycleCount.findOne(filter);
-    if (!doc) return res.status(404).json({ success: false, message: 'Cycle count not found' });
-
-    const countsMap: { [itemId: string]: number } = {};
-    if (req.body.counts && Array.isArray(req.body.counts)) {
-      req.body.counts.forEach((c: any) => {
-        countsMap[c.itemId || c.item] = Number(c.countedQuantity || 0);
-      });
-    }
-
-    // Recalculate variances
-    doc.lines.forEach((line: any) => {
-      const itemIdStr = line.item.toString();
-      if (countsMap[itemIdStr] !== undefined) {
-        line.countedQuantity = countsMap[itemIdStr];
-        line.varianceQuantity = line.countedQuantity - line.systemQuantity;
-        line.varianceValue = Math.round(line.varianceQuantity * (line.unitCost || 0) * 100) / 100;
+  try { const orgId = scope(req), actor = orgId ? await getWorkspaceActor(req, orgId) : null; if (!actor) throw fail('Verified counter is required', 401);
+    const doc = await mongoose.connection.transaction(async session => {
+      await lockAccountingState(orgId, session);
+      const count = await CycleCount.findOne(scopedIdFilter(String(req.params.id), orgId)).session(session);
+      if (!count || !['Draft', 'In Progress', 'Under Review'].includes(count.status) || count.adjustmentId) throw fail('Select an open count without a linked adjustment');
+      const results = req.body.counts;
+      if (!Array.isArray(results) || results.length !== count.lines.length) throw fail('Record an explicit physical count for every item/bin, including actual zero counts', 400);
+      const seen = new Set<string>();
+      for (const result of results) {
+        const itemId = String(result.itemId || result.item || ''), matches = count.lines.filter((line: any) => String(line.item) === itemId);
+        const bin = result.bin === undefined && matches.length === 1 ? matches[0].bin : String(result.bin || '');
+        const key = itemId + ':' + bin, line = matches.find((row: any) => row.bin === bin);
+        if (!line || seen.has(key) || typeof result.countedQuantity !== 'number' || !Number.isFinite(result.countedQuantity) || result.countedQuantity < 0 || Math.abs(result.countedQuantity - Number(result.countedQuantity.toFixed(9))) > 1e-10) throw fail('Record each actual item/bin once with a nonnegative physical quantity', 400);
+        seen.add(key); line.countedQuantity = result.countedQuantity; line.varianceQuantity = Number((line.countedQuantity - line.systemQuantity).toFixed(9)); (line as any).countRecorded = true;
       }
-    });
-
-    doc.status = 'Under Review';
-    doc.countedBy = (req as any).user?._id?.toString() || (req as any).user?.displayName || 'Auditor';
-    await doc.save();
-
-    res.status(200).json({ success: true, data: doc, message: 'Physical counts recorded. Review variances before reconciliation.' });
+      count.status = 'Under Review'; count.countedBy = actor.id; return count.save({ session });
+    }); res.json({ success: true, data: visible(doc), message: 'Physical counts saved for review. No stock or journal was posted.' });
   } catch (error) { next(error); }
 };
-
-// @desc    Reconcile cycle count (auto-creates Inventory Adjustment & posts GL)
-// @route   POST /api/v1/books/inventory/cycle-counts/:id/reconcile
 export const reconcileCycleCount = async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const orgId = (req as any).org?._id?.toString() || requestContext.getStore()?.orgId;
-    const filter: any = { _id: req.params.id };
-    if (orgId) filter.$or = [{ companyId: orgId }, { orgId }];
-
-    const doc = await CycleCount.findOne(filter);
-    if (!doc) return res.status(404).json({ success: false, message: 'Cycle count not found' });
-
-    if (doc.status === 'Reconciled') {
-      return res.status(400).json({ success: false, message: 'Cycle count is already reconciled' });
-    }
-
-    const varianceLines = doc.lines.filter((l: any) => l.varianceQuantity !== 0);
-
-    if (varianceLines.length === 0) {
-      doc.status = 'Reconciled';
-      doc.reconciledAt = new Date();
-      doc.reconciledBy = (req as any).user?._id?.toString() || 'System';
-      await doc.save();
-      return res.status(200).json({ success: true, data: doc, message: 'Count perfectly matched! Zero variance to adjust.' });
-    }
-
-    // Generate automatic Inventory Adjustment
-    const adjCount = await InventoryAdjustment.countDocuments({ $or: [{ orgId }, { companyId: orgId }] });
-    const referenceNumber = `ADJ-CC-${String(adjCount + 1).padStart(5, '0')}`;
-
-    let totalDiscrepancyValue = 0;
-    const adjustmentItems = varianceLines.map((vl: any) => {
-      totalDiscrepancyValue += vl.varianceValue;
-      return {
-        item: vl.item,
-        warehouse: doc.warehouseId,
-        currentStock: vl.systemQuantity,
-        quantityAdjusted: vl.varianceQuantity,
-        newStock: vl.countedQuantity,
-        unitCost: vl.unitCost,
-        valueAdjusted: vl.varianceValue
-      };
-    });
-
-    const adjustment = await InventoryAdjustment.create({
-      referenceNumber,
-      date: new Date(),
-      warehouseId: doc.warehouseId,
-      reason: `Cycle Count ${doc.countNumber} Physical Audit Reconciliation`,
-      description: `Auto-reconciled variance from physical inventory count ${doc.countNumber}`,
-      account: 'Inventory Shrinkage & Loss',
-      mode: 'quantity',
-      status: 'Adjusted',
-      approvalStatus: 'Approved',
-      totalValue: Math.abs(totalDiscrepancyValue),
-      items: adjustmentItems,
-      companyId: orgId,
-      orgId,
-      createdBy: (req as any).user?._id?.toString()
-    });
-
-    // Update physical stocks on items
-    for (const vl of varianceLines) {
-      const item = await Item.findById(vl.item);
-      if (item) {
-        item.stock = Math.max(0, (item.stock || 0) + vl.varianceQuantity);
-        item.stockQuantity = item.stock;
-
-        if (!item.warehouseStock) item.warehouseStock = [];
-        let ws = item.warehouseStock.find((w: any) => w.warehouse?.toString() === doc.warehouseId.toString());
-        if (ws) {
-          ws.stockOnHand = Math.max(0, (ws.stockOnHand || 0) + vl.varianceQuantity);
-          ws.availableStock = Math.max(0, ws.stockOnHand - (ws.committedStock || 0));
-        }
-        await item.save();
+  try { const orgId = scope(req), actor = orgId ? await getWorkspaceActor(req, orgId) : null; if (!actor) throw fail('Verified reviewer is required', 401);
+    const result = await mongoose.connection.transaction(async session => {
+      await lockAccountingState(orgId, session);
+      const count = await CycleCount.findOne(scopedIdFilter(String(req.params.id), orgId)).session(session);
+      if (!count) throw fail('Cycle count not found', 404);
+      if (count.status === 'Reconciled') return { count, adjustmentId: count.adjustmentId };
+      if (count.status !== 'Under Review' || count.lines.some((line: any) => line.countRecorded !== true)) throw fail('Submit all actual item/bin counts before reconciliation');
+      if (count.adjustmentId) {
+        const existing = await InventoryAdjustment.findOne(scopedIdFilter(String(count.adjustmentId), orgId)).session(session);
+        if (existing) return { count, adjustmentId: existing._id };
       }
-    }
-
-    // Post to General Ledger
-    try {
-      await PostingEngine.handleEvent('INVENTORY_ADJUSTMENT', {
-        adjustmentId: adjustment._id.toString(),
-        companyId: orgId,
-        totalValue: Math.abs(totalDiscrepancyValue),
-        isGain: totalDiscrepancyValue > 0
-      });
-    } catch (e) {
-      console.error('Failed to post cycle count adjustment to GL:', e);
-    }
-
-    doc.status = 'Reconciled';
-    doc.reconciledAt = new Date();
-    doc.reconciledBy = (req as any).user?._id?.toString() || 'Auditor';
-    doc.adjustmentId = adjustment._id as any;
-    await doc.save();
-
-    res.status(200).json({ 
-      success: true, 
-      data: doc, 
-      adjustmentId: adjustment._id,
-      message: `Cycle count reconciled successfully. Created Adjustment ${referenceNumber} and posted to GL.` 
-    });
+      for (const line of count.lines) {
+        const item: IItem | null = await Item.findOne(scopedIdFilter(String(line.item), orgId)).session(session);
+        if (!item || Math.abs((binStock(item, String(count.warehouseId), line.bin || '')?.stockOnHand || 0) - line.systemQuantity) > 1e-8) throw fail('Stock moved after the count snapshot. Record a fresh count before adjusting this position');
+      }
+      const variances = count.lines.filter((line: any) => line.varianceQuantity !== 0);
+      if (!variances.length) { count.status = 'Reconciled'; count.reconciledAt = new Date(); count.reconciledBy = actor.id; await count.save({ session }); return { count, adjustmentId: null }; }
+      const id = new mongoose.Types.ObjectId();
+      const adjustment = await new InventoryAdjustment({ _id: id, orgId, companyId: orgId, requestId: 'cycle-count:' + count._id, referenceNumber: 'ADJ-' + String(id).slice(-12).toUpperCase(),
+        date: new Date(), warehouseId: count.warehouseId, reason: 'Physical count ' + count.countNumber, description: 'Review source carrying values and tracking before submitting this count adjustment.',
+        mode: 'quantity', status: 'Draft', approvalStatus: 'Draft', account: req.body.account || 'Stock count discrepancy', createdBy: actor.id,
+        items: variances.map((line: any) => ({ item: line.item, warehouse: count.warehouseId, bin: line.bin, currentStock: line.systemQuantity, quantityAdjusted: line.varianceQuantity, valueAdjusted: 0, costReviewed: false })), totalValue: 0 }).save({ session });
+      count.adjustmentId = id; await count.save({ session }); return { count, adjustmentId: adjustment._id };
+    }); res.json({ success: true, data: visible(result.count), adjustmentId: result.adjustmentId, message: result.count.status === 'Reconciled' ? 'Zero-variance count reconciled.' : 'Reviewed adjustment draft created. Complete its source costs/tracking and submit it; reconciliation finishes after posting.' });
   } catch (error) { next(error); }
 };

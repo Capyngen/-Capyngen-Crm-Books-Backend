@@ -21,6 +21,10 @@ export interface IWorkOrder extends Document {
 }
 
 const WorkOrderSchema: Schema = new Schema({
+  reversal: { date: Date, actorId: String, reason: String },
+  productionTracking: { type: Schema.Types.Mixed },
+  sourceBin: String, targetBin: String, accountingStatus: String, assemblyId: String,
+  productionCost: { materialValueMinor: Number, finishedValueMinor: Number, scrapValueMinor: Number },
   companyId: { type: String, index: true },
   orgId: { type: String, index: true },
   workOrderNumber: { type: String, required: true },

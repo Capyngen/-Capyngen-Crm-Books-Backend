@@ -1,3 +1,12 @@
+import inventoryCostAccountingRoutes from './domains/inventory/routes/inventoryCostAccountingRoutes';
+import { requireWorkspaceProductAccess } from './core/middlewares/workspaceProductAccess';
+import { workspaceProductContract } from './core/services/workspaceProductContract';
+import { getWorkspaceActor } from './core/services/workspaceActor';
+import bankTransferRoutes from './domains/books/routes/bankTransferRoutes';
+import { getBankTransactions } from './domains/books/controllers/bankAccountController';
+import bankingRuleRoutes from './domains/books/routes/bankingRuleRoutes';
+import { getReconciliationFeeds } from './domains/books/controllers/reconciliationController';
+import { requirePermission as requireSettingsPermission } from './domains/core/middlewares/permissionMiddleware';
 import { requestContextMiddleware } from './core/middlewares/requestContext';
 import express from 'express';
 import { createProxyMiddleware } from 'http-proxy-middleware';
@@ -9,6 +18,7 @@ import {
   extractSubdomainFromHost,
   normalizeEntitlementProduct,
   getMergedFinanceEntitlements,
+  getActiveWorkspaceProducts,
 } from './core/middlewares/entitlements';
 
 
@@ -18,6 +28,8 @@ import { verifyCapyngenToken, requireBooksSubscription, requireFeature, getJwtSe
 import cors from 'cors';
 import rateLimit from 'express-rate-limit';
 import { connectDB } from './core/db';
+import { startWebhookOutboxWorker } from './domains/billing/services/WebhookOutboxService';
+import { startSubscriptionRenewalWorker } from './domains/billing/services/SubscriptionRenewalWorker';
 import mongoose from 'mongoose';
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
@@ -34,6 +46,7 @@ import { inviteUser, assignEmployeeRole, getOrganizationUsers } from './domains/
 import { purgeCompanyTestData } from './domains/core/controllers/adminDataController';
 import booksDashboardRoutes from './domains/books/routes/dashboardRoutes';
 import chartOfAccountRoutes from './domains/books/routes/chartOfAccountRoutes';
+import openingBalanceRoutes from './domains/books/routes/openingBalanceRoutes';
 import { dimensionRoutes, branchRoutes } from './domains/books/routes/dimensionRoutes';
 import { fiscalCalendarRoutes } from './domains/books/routes/fiscalCalendarRoutes';
 import { interCompanyRoutes } from './domains/books/routes/interCompanyRoutes';
@@ -68,6 +81,7 @@ import reconciliationRoutes from './domains/books/routes/reconciliationRoutes';
 import bankAccountRoutes from './domains/books/routes/bankAccountRoutes';
 import treasuryForecastRoutes from './domains/books/routes/treasuryForecastRoutes';
 import gstComplianceRoutes from './domains/books/routes/gstComplianceRoutes';
+import sourceTaxRoutes from './domains/books/routes/sourceTaxRoutes';
 import yearEndClosingRoutes from './domains/books/routes/yearEndClosingRoutes';
 import taxRoutes from './domains/books/routes/taxRoutes';
 import fixedAssetRoutes from './domains/books/routes/fixedAssetRoutes';
@@ -95,6 +109,9 @@ import expenseRoutes from './domains/books/routes/expenseRoutes';
 import recurringExpenseRoutes from './domains/books/routes/recurringExpenseRoutes';
 import purchaseOrderRoutes from './domains/books/routes/purchaseOrderRoutes';
 import billRoutes from './domains/books/routes/billRoutes';
+import { reverseSupplierRefund, allocateVendorCredit, getCreditBillOptions, reverseVendorCredit, postSupplierReturnCredit, supplierReturnRefund } from './domains/inventory/controllers/vendorCreditController';
+import { reversePaymentMade } from './domains/books/controllers/paymentMadeController';
+import { reverseBill } from './domains/inventory/controllers/billController';
 import recurringBillRoutes from './domains/books/routes/recurringBillRoutes';
 import paymentMadeRoutes from './domains/books/routes/paymentMadeRoutes';
 import mileageExpenseRoutes from './domains/books/routes/mileageExpenseRoutes';
@@ -506,6 +523,19 @@ app.post(['/api/v1/auth/spinny-login', '/api/v1/auth/dev-login'], express.json()
     }
 });
 
+// Read-only lifecycle contract is available to verified workspace members.
+// It does not change platform subscriptions or replay financial history.
+app.get('/api/v1/workspace/product-contract', verifyCapyngenToken, requireEntitlement, async (req: any, res: any, next: any) => {
+    try {
+        const orgId = String(req.org?._id || '');
+        const actor = orgId ? await getWorkspaceActor(req, orgId) : null;
+        if (!actor) return res.status(403).json({ success: false, message: 'Active workspace membership is required' });
+        if (orgId !== String(req.tenant?.company?.id || '')) return res.status(403).json({ success: false, message: 'Workspace entitlement does not match the session' });
+        res.setHeader('Cache-Control', 'private, no-store');
+        return res.json({ success: true, data: workspaceProductContract(req.tenant) });
+    } catch (error) { next(error); }
+});
+
 // Workspace Entitlement endpoint for Finance frontends (Books, Billing, Inventory)
 app.get(['/api/me/workspace', '/api/v1/workspace/entitlements'], requireEntitlement, (req: any, res: any) => {
     return res.json({
@@ -553,61 +583,42 @@ app.get(
                    await mongoose.connection.collection('plans').findOne({ _id: subscription.planId });
         }
 
-        // Sync normalized modules, features, and activeProducts from Orinite Entitlements API
         let entitlements = req.tenant || null;
-        try {
-            const resolvedHost = resolveHost(req);
-            const extracted = extractSubdomainFromHost(resolvedHost);
-            const headerSub = typeof req.headers['x-subdomain'] === 'string' ? req.headers['x-subdomain'].trim().toLowerCase() : null;
-            const subdomain = extracted.subdomain ||
-                (headerSub && !['localhost', '127.0.0.1', 'api', 'admin', 'www', 'books', 'billing', 'inventory'].includes(headerSub) ? headerSub : null) ||
-                company?.subdomain ||
-                null;
-            const rawProduct = (req.headers['x-app-target'] as string) || (req.headers['x-product'] as string) || extracted.product || 'accounts';
-            const currentProduct = normalizeEntitlementProduct(rawProduct);
-
-            if (subdomain && !['dev', 'localhost'].includes(subdomain)) {
-                const merged = await getMergedFinanceEntitlements(subdomain, currentProduct);
-                if (merged.current) {
-                    entitlements = merged.current;
-                    const normalizedProds = (merged.products || []).map((p: string) => normalizeEntitlementProduct(p));
-                    const hasInventoryProduct = normalizedProds.includes('inventory');
-                    const filterCrossProductKeys = (keys: string[]) =>
-                        hasInventoryProduct
-                            ? keys
-                            : keys.filter((k) => !k.startsWith('accounts-inventory') && !k.startsWith('accounts-reports-inventory'));
-
-                    if (merged.status === 200 && merged.current.entitled) {
-                        const rawModules = merged.modules.length > 0 ? merged.modules : (plan?.modules || []);
-                        const rawFeatures = merged.features.length > 0 ? merged.features : (plan?.featureKeys || []);
-                        plan = {
-                            ...(plan || { name: merged.current.subscription?.planName || 'Active Plan' }),
-                            modules: rawModules,
-                            featureKeys: filterCrossProductKeys(rawFeatures),
-                        };
-                        subscription = {
-                            ...(subscription || {}),
-                            status: merged.current.subscription?.status || subscription?.status,
-                            accessLocked: Boolean(merged.current.subscription?.locked),
-                            activeProducts: merged.products.length > 0 ? merged.products : (subscription?.activeProducts || company?.activeProducts || []),
-                        };
-                    } else if (merged.status === 403) {
-                        subscription = {
-                            ...(subscription || {}),
-                            status: merged.current.subscription?.status || subscription?.status,
-                            accessLocked: true,
-                            activeProducts: merged.products.length > 0 ? merged.products : (subscription?.activeProducts || company?.activeProducts || []),
-                        };
-                        plan = {
-                            ...(plan || {}),
-                            modules: [],
-                            featureKeys: [],
-                        };
-                    }
-                }
+        const extracted = extractSubdomainFromHost(resolveHost(req));
+        const registeredSubdomain = typeof company?.subdomain === 'string' ? company.subdomain.trim().toLowerCase() : null;
+        const subdomain = registeredSubdomain || extracted.subdomain;
+        const currentProduct = normalizeEntitlementProduct(req.path.split('/').at(-2));
+        if (subdomain && !['dev', 'localhost'].includes(subdomain)) {
+            let merged;
+            try {
+                merged = await getMergedFinanceEntitlements(subdomain, currentProduct);
+            } catch {
+                return res.status(503).json({ success: false, message: 'Unable to refresh workspace products' });
             }
-        } catch (entErr: any) {
-            console.warn('[Entitlements] /books/me fallback to DB plan:', entErr?.message || entErr);
+            if (![200, 403].includes(merged.status)) {
+                return res.status(503).json({ success: false, message: 'Unable to resolve the workspace plan' });
+            }
+            entitlements = { ...merged.current, products: merged.products, entitled: merged.currentAllowed };
+            const currentSubscription = merged.current?.subscription;
+            const hasInventory = merged.products.includes('inventory');
+            plan = {
+                ...plan,
+                name: currentSubscription?.planName || plan?.name,
+                modules: merged.modules,
+                featureKeys: merged.features.filter(key => hasInventory ||
+                    (!key.startsWith('accounts-inventory') && !key.startsWith('accounts-reports-inventory'))),
+            };
+            subscription = {
+                ...subscription,
+                status: currentSubscription?.status || subscription?.status,
+                accessLocked: merged.workspaceLocked,
+                activeProducts: merged.products,
+            };
+        } else if (subscription) {
+            subscription = {
+                ...subscription,
+                activeProducts: getActiveWorkspaceProducts(subscription.activeProducts ?? company?.activeProducts),
+            };
         }
 
         let planQuota = { planName: plan?.name || 'Current Plan', quotas: [] as any[] };
@@ -615,11 +626,14 @@ app.get(
             planQuota = await PlanQuotaService.getQuotaSummary(String(orgId));
         } catch {}
 
+        const actor = await getWorkspaceActor(req, String(orgId));
+        if (!actor) return res.status(403).json({ success: false, message: 'Workspace membership is not active' });
         const dataObj = {
+            rolePermissions: actor.permissions, isAdmin: actor.isAdmin,
             subscription: subscription || null,
             plan: plan || null,
             planQuota,
-            role: req.user?.role || 'Employee',
+            role: actor.role,
             company: company ? {
                 _id: company._id.toString(),
                 companyName: company.companyName,
@@ -641,6 +655,12 @@ app.get(
 });
 
 app.use(requestContextMiddleware);
+// Original GST statement evidence can exceed the default 100 KB JSON limit.
+// Keep the larger parser scoped to this workflow; service validation also caps original evidence at 1 MB.
+app.use('/api/v1/books/tax-compliance/statements', express.json({
+  limit: '4mb',
+  verify: (req: any, _res, buf) => { req.rawBody = buf.toString('utf8'); }
+}));
 app.use(express.json({
   verify: (req: any, _res, buf) => {
     req.rawBody = buf.toString('utf8');
@@ -672,14 +692,14 @@ app.use((req, res, next) => {
 
 // Core public/authentication and context-backed organization/RBAC routes.
 app.use('/api/v1/organizations', verifyCapyngenToken, loadRbacContext, orgRoutes);
-app.use('/api/v1/rbac', verifyCapyngenToken, loadRbacContext, dynamicPlanQuotaInterceptor, rbacRoutes);
+app.use('/api/v1/rbac', verifyCapyngenToken, requireEntitlement, loadRbacContext, dynamicPlanQuotaInterceptor, rbacRoutes);
 app.use('/api/v1/approvals', verifyCapyngenToken, loadRbacContext, approvalRoutes);
-app.use('/api/v1/books/approvals', verifyCapyngenToken, loadRbacContext, approvalRoutes);
+app.use('/api/v1/books/approvals', verifyCapyngenToken, requireEntitlement, requireProduct('accounts'), requireWorkspaceProductAccess('accounts'), loadRbacContext, approvalRoutes);
 
 // User & Settings Compatibility Routes
-app.post('/api/v1/settings/users/books-only-user', verifyCapyngenToken, loadRbacContext, dynamicPlanQuotaInterceptor, inviteUser);
-app.patch('/api/v1/settings/users/:id/books-role', verifyCapyngenToken, loadRbacContext, assignEmployeeRole);
-app.get('/api/v1/settings/users', verifyCapyngenToken, loadRbacContext, getOrganizationUsers);
+app.post('/api/v1/settings/users/books-only-user', verifyCapyngenToken, loadRbacContext, requireSettingsPermission('settings', 'users', 'create'), dynamicPlanQuotaInterceptor, inviteUser);
+app.patch('/api/v1/settings/users/:id/books-role', verifyCapyngenToken, loadRbacContext, requireSettingsPermission('settings', 'users', 'edit'), assignEmployeeRole);
+app.get('/api/v1/settings/users', verifyCapyngenToken, loadRbacContext, requireSettingsPermission('settings', 'users', 'view'), getOrganizationUsers);
 app.post('/api/v1/books/admin/purge-test-data', verifyCapyngenToken, loadRbacContext, purgeCompanyTestData);
 
 // Routes
@@ -693,7 +713,7 @@ app.use('/api/v1/upload', uploadRoutes);
 app.use('/api/v1/integration', integrationRoutes);
 app.use('/api/v1/integrations', integrationRoutes);
 app.use('/api/v1/portal', customerPortalRoutes);
-app.use('/api/v1/erp', requireEntitlement, verifyCapyngenToken, erpV3Routes);
+app.use('/api/v1/erp', verifyCapyngenToken, requireEntitlement, loadRbacContext, erpV3Routes);
 // Fetch user subscription data without blocking it
 app.get('/api/v1/books/debug-me', verifyCapyngenToken, async (req: any, res: any) => { 
     try {
@@ -716,9 +736,9 @@ app.get('/api/v1/books/debug-me', verifyCapyngenToken, async (req: any, res: any
         res.json({ error: err.message });
     }
   });
-app.use('/api/v1/books', requireEntitlement, verifyCapyngenToken, requireBooksSubscription, dynamicPlanQuotaInterceptor);
-app.use('/api/v1/billing', requireEntitlement, requireProduct('billing'), verifyCapyngenToken, dynamicPlanQuotaInterceptor);
-app.use('/api/v1/inventory', requireEntitlement, requireProduct('inventory'), verifyCapyngenToken, dynamicPlanQuotaInterceptor);
+app.use('/api/v1/books', verifyCapyngenToken, requireEntitlement, requireProduct('accounts'), requireWorkspaceProductAccess('accounts'), requireBooksSubscription, dynamicPlanQuotaInterceptor);
+app.use('/api/v1/billing', verifyCapyngenToken, requireEntitlement, requireProduct('billing'), requireWorkspaceProductAccess('billing'), dynamicPlanQuotaInterceptor);
+app.use('/api/v1/inventory', verifyCapyngenToken, requireEntitlement, requireProduct('inventory'), requireWorkspaceProductAccess('inventory'), dynamicPlanQuotaInterceptor);
 
 app.get(['/api/v1/books/plan-quotas', '/api/v1/billing/plan-quotas', '/api/v1/inventory/plan-quotas'], verifyCapyngenToken, async (req: any, res: any) => {
   try {
@@ -775,11 +795,20 @@ app.use(['/api/v1/books/purchases/vendors', '/api/v1/books/vendors'], requireFea
 app.use('/api/v1/books/purchases/expenses', requireFeature('accounts-purchases-expenses'), expenseRoutes);
 app.use('/api/v1/books/purchases/recurring-expenses', requireFeature('accounts-purchases-recurring-expenses'), recurringExpenseRoutes);
 app.use('/api/v1/books/purchases/purchase-orders', requireFeature('accounts-purchases-purchase-orders'), purchaseOrderRoutes);
+app.post('/api/v1/books/purchases/bills/:id/reverse', requireFeature('accounts-purchases-bills'), reverseBill);
 app.use('/api/v1/books/purchases/bills', requireFeature('accounts-purchases-bills'), billRoutes);
 app.use('/api/v1/books/purchases/recurring-bills', requireFeature('accounts-purchases-recurring-bills'), recurringBillRoutes);
+app.post('/api/v1/books/purchases/payments-made/:id/reverse', requireFeature('accounts-purchases-payments-made'), reversePaymentMade);
 app.use('/api/v1/books/purchases/payments-made', requireFeature('accounts-purchases-payments-made'), paymentMadeRoutes);
 app.use('/api/v1/books/purchases/mileage', requireFeature('accounts-purchases-mileage'), mileageExpenseRoutes);
-app.use('/api/v1/books/purchases/vendor-credits', vendorCreditRoutes);
+app.get('/api/v1/books/purchases/vendor-credits/:id/allocations', requireFeature('accounts-purchases-vendor-credits'), getCreditBillOptions);
+app.post('/api/v1/books/purchases/vendor-credits/:id/allocations', requireFeature('accounts-purchases-vendor-credits'), allocateVendorCredit);
+app.post('/api/v1/books/purchases/vendor-credits/:id/reverse', requireFeature('accounts-purchases-vendor-credits'), reverseVendorCredit);
+app.post('/api/v1/books/purchases/vendor-credits/:id/post-supplier-return', requireFeature('accounts-purchases-vendor-credits'), postSupplierReturnCredit);
+app.get('/api/v1/books/purchases/vendor-credits/:id/return-refund', requireFeature('accounts-purchases-vendor-credits'), supplierReturnRefund);
+app.post('/api/v1/books/purchases/vendor-credits/:id/return-refund', requireFeature('accounts-purchases-vendor-credits'), supplierReturnRefund);
+app.post('/api/v1/books/purchases/vendor-credits/:id/return-refund/reverse', requireFeature('accounts-purchases-vendor-credits'), reverseSupplierRefund);
+app.use('/api/v1/books/purchases/vendor-credits', requireFeature('accounts-purchases-vendor-credits'), vendorCreditRoutes);
 app.use('/api/v1/books/sales/quotes', requireFeature('accounts-sales-quotes'), quoteRoutes);
 app.use('/api/v1/books/sales/sales-orders', requireFeature('accounts-sales-sales-orders'), salesOrderRoutes);
 app.use('/api/v1/books/sales/invoices', requireFeature('accounts-sales-invoices'), invoiceRoutes);
@@ -801,7 +830,9 @@ app.use('/api/v1/books/inventory/shipments', requireProduct('inventory'), shipme
 app.use('/api/v1/books/inventory/packages', requireProduct('inventory'), packageRoutes);
 app.use('/api/v1/inventory/packages', packageRoutes);
 app.use('/api/v1/inventory/items', booksItemRoutes);
-app.use('/api/v1/books/inventory/landed-costs', requireProduct('inventory'), landedCostRoutes);
+app.use('/api/v1/inventory/cost-accounting', inventoryCostAccountingRoutes);
+app.use('/api/v1/books/inventory/landed-costs', requireProduct('inventory'), requireFeature('accounts-inventory-landed-costs'), landedCostRoutes);
+app.use('/api/v1/inventory/inventory/landed-costs', requireProduct('inventory'), requireFeature('inventory-ops-landed-costs'), landedCostRoutes);
 app.use('/api/v1/books/inventory/cycle-counts', requireProduct('inventory'), cycleCountRoutes);
 app.use('/api/v1/inventory/delivery-challans', deliveryChallanRoutes);
 app.use(['/api/v1/books/chart-of-accounts', '/api/v1/books/accountant/chart-of-accounts', '/api/v1/books/accounts'], chartOfAccountRoutes);
@@ -813,15 +844,16 @@ app.use('/api/v1/books/inter-company', interCompanyRoutes);
 app.use('/api/v1/books/ai', aiRoutes);
 app.use(['/api/v1/books/journals', '/api/v1/books/accountant/journals'], journalRoutes);
 app.use(['/api/v1/books/recurring-journals', '/api/v1/books/accountant/recurring-journals'], recurringJournalRoutes);
-app.use(['/api/v1/books/reconciliation', '/api/v1/books/banking/reconciliation'], reconciliationRoutes);
-app.use('/api/v1/books/banking/accounts', bankAccountRoutes);
-app.use('/api/v1/books/banking/feeds', (req, res) => res.json({ success: true, count: 0, data: [] }));
-app.use('/api/v1/books/banking/transactions', (req, res) => res.json({ success: true, count: 0, data: [] }));
-app.use(['/api/v1/books/banking/rules', '/api/v1/books/banking-rules'], (req, res) => res.json({ success: true, count: 1, data: [{ _id: '1', ruleName: 'Default Banking Rule', status: 'Active' }] }));
-app.use('/api/v1/books/banking/transfers', (req, res) => res.json({ success: true, count: 0, data: [] }));
-app.use('/api/v1/books/accountant/opening-balances', (req, res) => res.json({ success: true, count: 0, data: [] }));
+app.use(['/api/v1/books/reconciliation', '/api/v1/books/banking/reconciliation'], requireFeature('accounts-banking-reconciliation'), reconciliationRoutes);
+app.use('/api/v1/books/banking/accounts', requireFeature('accounts-banking-accounts'), bankAccountRoutes);
+app.get('/api/v1/books/banking/feeds', requireFeature('accounts-banking-reconciliation'), getReconciliationFeeds);
+app.get('/api/v1/books/banking/transactions', requireFeature('accounts-banking-accounts'), getBankTransactions);
+app.use(['/api/v1/books/banking/rules', '/api/v1/books/banking-rules'], requireFeature('accounts-banking-rules'), bankingRuleRoutes);
+app.use('/api/v1/books/banking/transfers', requireFeature('accounts-banking-accounts'), bankTransferRoutes);
+app.use('/api/v1/books/accountant/opening-balances', requireFeature('accounts-accountant-chart-of-accounts'), openingBalanceRoutes);
 app.use('/api/v1/books/treasury', treasuryForecastRoutes);
 app.use('/api/v1/books/tax-compliance', gstComplianceRoutes);
+app.use(['/api/v1/books/source-tax', '/api/v1/billing/source-tax', '/api/v1/inventory/source-tax'], sourceTaxRoutes);
 app.use('/api/v1/books/closing', yearEndClosingRoutes);
 app.use('/api/v1/books/taxes', taxRoutes);
 app.use('/api/v1/books/fixed-assets', fixedAssetRoutes);
@@ -883,7 +915,7 @@ app.use('/api/v1/billing/time-tracking/timesheet', verifyCapyngenToken, timeEntr
 app.use('/api/v1/billing/sales/credit-notes', verifyCapyngenToken, creditNoteRoutes);
 app.use('/api/v1/billing/events', verifyCapyngenToken, require('./domains/billing/routes/webhookLifecycleRoutes').default);
 app.use('/api/v1/billing/reports', verifyCapyngenToken, billingReportsRoutes, reportsRoutes);
-app.use('/api/v1/billing/apps/zoho-payments', verifyCapyngenToken, (req, res) => res.json({ success: true, data: { status: 'Configured' } }));
+app.use('/api/v1/billing/apps/zoho-payments', verifyCapyngenToken, (_req, res) => res.status(410).json({ success: false, message: 'Online payment gateways are not supported. Record actual receipts through the manual payment workflow.' }));
 app.get('/api/v1/billing/quick-guide', (req, res) => res.json({ success: true, message: 'Billing Quick Guide Active', completedSteps: 4, totalSteps: 6 }));
 
 // Inventory Domain Direct Mounts (matching the Inventory Sidebar Navigation)
@@ -926,7 +958,8 @@ app.use('/api/v1/inventory/machines', machineRoutes);
 app.use('/api/v1/inventory/ai-insights', aiInventoryRoutes);
 app.use('/api/v1/inventory/reports', inventoryReportsRoutes, reportsRoutes);
 app.use('/api/v1/inventory/dashboard', booksDashboardRoutes);
-app.use('/api/v1/inventory/inventory/adjustments', booksInventoryAdjustmentRoutes);
+app.use('/api/v1/inventory/inventory/adjustments', requireFeature('inventory-ops-adjustments'), booksInventoryAdjustmentRoutes);
+app.use('/api/v1/inventory/inventory/cycle-counts', requireFeature('inventory-ops-adjustments'), cycleCountRoutes);
 app.use(['/api/v1/inventory/inventory/move-orders', '/api/v1/inventory/move-orders'], moveOrderRoutes);
 app.use(['/api/v1/inventory/inventory/putaways', '/api/v1/inventory/putaways'], putawayRoutes);
 app.get('/api/v1/inventory/quick-guide', (req, res) => res.json({ success: true, message: 'Inventory Quick Guide Active', completedSteps: 5, totalSteps: 8 }));
@@ -945,6 +978,8 @@ const PORT = process.env.PORT || 5000;
 
 app.listen(Number(PORT), '0.0.0.0', () => {
   console.log(`Server running in ${process.env.NODE_ENV} mode on port ${PORT}`);
+  startSubscriptionRenewalWorker();
+  startWebhookOutboxWorker();
 });
 
 export default app;

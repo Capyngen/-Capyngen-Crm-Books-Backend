@@ -1,8 +1,8 @@
 import { Request, Response, NextFunction } from 'express';
 import mongoose from 'mongoose';
 import Putaway from '../models/Putaway';
-import Item from '../models/Item';
-import StockLedger from '../models/StockLedger';
+import { createReceivingPutaway, completeReceivingPutaway } from '../services/ReceivingPutawayService';
+import { receiptError } from '../services/PurchaseReceivingService';
 import { buildTenantFilter, resolveStrictOrgId } from '../../../core/utils/tenantFilter';
 
 export const getPutaways = async (req: Request, res: Response, next: NextFunction) => {
@@ -83,33 +83,9 @@ export const getPutawayById = async (req: Request, res: Response, next: NextFunc
 export const createPutaway = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const orgId = resolveStrictOrgId(req);
-    if (!orgId) {
-      return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
-    }
-    const tenantFilter = buildTenantFilter(orgId);
-
-    let putawayNumber = req.body.putawayNumber || req.body.order;
-    if (!putawayNumber) {
-      const count = await Putaway.countDocuments(tenantFilter);
-      putawayNumber = `PW-${String(count + 1).padStart(5, '0')}`;
-    }
-
-    const doc = await Putaway.create({
-      ...req.body,
-      putawayNumber,
-      order: putawayNumber,
-      quantity: Number(req.body.quantity ?? req.body.qty ?? 1),
-      vendorName: req.body.vendorName || req.body.vendor,
-      itemName: req.body.itemName || req.body.item,
-      companyId: orgId,
-      orgId
-    });
-
-    res.status(201).json({
-      success: true,
-      message: 'Putaway created successfully',
-      data: doc
-    });
+    if (!orgId) throw receiptError('Organization context is required', 401);
+    const data = await createReceivingPutaway(orgId, req.body || {});
+    res.status(201).json({ success: true, message: 'Putaway task created.', data });
   } catch (error) {
     next(error);
   }
@@ -118,107 +94,14 @@ export const createPutaway = async (req: Request, res: Response, next: NextFunct
 export const completePutaway = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const orgId = resolveStrictOrgId(req);
-    if (!orgId) {
-      return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
-    }
-    const tenantFilter = buildTenantFilter(orgId);
-    const id = String(req.params.id);
-    const isObjId = mongoose.isValidObjectId(id);
-    const orConditions: any[] = [{ putawayNumber: id }, { order: id }];
-    if (isObjId) orConditions.unshift({ _id: id });
-
-    const existing = await Putaway.findOne({ $and: [tenantFilter, { $or: orConditions }] });
-    if (!existing) {
-      return res.status(404).json({ success: false, message: 'Putaway not found' });
-    }
-    if (existing.status === 'Put Away Completed') {
-      return res.status(200).json({ success: true, message: 'Putaway already completed', data: existing });
-    }
-
-    const doc = await Putaway.findOneAndUpdate(
-      { _id: existing._id, ...tenantFilter },
-      {
-        $set: {
-          status: 'Put Away Completed',
-          completedAt: new Date(),
-          completedBy: (req as any).user?.name || (req as any).user?.email || 'Warehouse Operator'
-        }
-      },
-      { new: true }
-    );
-
-    if (!doc) {
-      return res.status(404).json({ success: false, message: 'Putaway not found' });
-    }
-
-    const qty = Number(doc.quantity || 1);
-    const itemFilter: any = {};
-    if (doc.item && mongoose.isValidObjectId(doc.item)) {
-      itemFilter._id = doc.item;
-    } else if (doc.itemSku) {
-      itemFilter.sku = doc.itemSku;
-    } else if (doc.itemName) {
-      itemFilter.name = doc.itemName;
-    }
-
-    if (Object.keys(itemFilter).length > 0) {
-      const targetItem = await Item.findOne({ $and: [tenantFilter, itemFilter] });
-      if (targetItem) {
-        // Check if GRN already credited stockOnHand during PO convert-to-receive
-        const db = mongoose.connection.db;
-        const linkedGrn = db && doc.grnNumber
-          ? await db.collection('purchasereceives').findOne({ $and: [tenantFilter, { grnNumber: doc.grnNumber }] })
-          : null;
-        const stockAlreadyCreditedAtReceive = Boolean(linkedGrn?.stockApplied);
-
-        const incFields: Record<string, number> = {
-          stock: qty,
-          currentStock: qty,
-          stockQuantity: qty,
-        };
-        if (!stockAlreadyCreditedAtReceive) {
-          incFields.stockOnHand = qty;
-        }
-
-        await Item.updateOne(
-          { _id: targetItem._id },
-          {
-            $inc: incFields,
-            $set: { updatedAt: new Date() }
-          }
-        );
-
-        await StockLedger.create({
-          companyId: doc.companyId || orgId,
-          orgId: doc.orgId || orgId,
-          itemId: targetItem._id,
-          itemSku: targetItem.sku || doc.itemSku || '',
-          itemName: targetItem.name || doc.itemName || '',
-          fromLocation: { type: 'DOCK_BAY', code: doc.stagingDock || 'INBOUND_DOCK' },
-          toLocation: { type: 'STORAGE_BIN', code: doc.targetBin || 'STORAGE_BIN' },
-          bucketFrom: 'INBOUND_DOCK',
-          bucketTo: 'ACTIVE_STORAGE_BINS',
-          quantity: qty,
-          valuationRate: targetItem.costPrice || targetItem.purchaseRate || 0,
-          totalValuation: qty * (targetItem.costPrice || targetItem.purchaseRate || 0),
-          referenceDocType: 'PUTAWAY',
-          referenceDocNumber: doc.putawayNumber,
-          batchNumber: doc.batchNumber || '',
-          actor: {
-            userId: (req as any).user?._id || (req as any).user?.id,
-            name: (req as any).user?.name || (req as any).user?.email || 'Warehouse Operator',
-            role: (req as any).user?.role || 'Warehouse Operator'
-          },
-          timestamp: new Date()
-        }).catch((err: any) => console.warn('Could not record stock ledger for putaway:', err));
-      }
-    }
-
-    res.status(200).json({
-      success: true,
-      message: 'Putaway marked Completed and stock placed in sellable bin (ATP Active)',
-      data: doc
+    if (!orgId) throw receiptError('Organization context is required', 401);
+    const user = (req as any).user;
+    const data = await completeReceivingPutaway(orgId, String(req.params.id), {
+      userId: user?._id || user?.id,
+      name: user?.name || user?.email || 'Warehouse Operator',
+      role: user?.role || 'Warehouse Operator'
     });
+    res.json({ success: true, message: 'Putaway completed.', data });
   } catch (error) {
     next(error);
   }
@@ -228,8 +111,8 @@ export const updatePutaway = async (req: Request, res: Response, next: NextFunct
   try {
     const tenantFilter = buildTenantFilter(req);
     const doc = await Putaway.findOneAndUpdate(
-      { _id: req.params.id, ...tenantFilter },
-      req.body,
+      { _id: req.params.id, ...tenantFilter, status: 'Pending Putaway' },
+      { targetBin: req.body.targetBin, notes: req.body.notes },
       { new: true, runValidators: true }
     );
     if (!doc) {
@@ -244,7 +127,7 @@ export const updatePutaway = async (req: Request, res: Response, next: NextFunct
 export const deletePutaway = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const tenantFilter = buildTenantFilter(req);
-    const doc = await Putaway.findOneAndDelete({ _id: req.params.id, ...tenantFilter });
+    const doc = await Putaway.findOneAndDelete({ _id: req.params.id, ...tenantFilter, status: 'Pending Putaway' });
     if (!doc) {
       return res.status(404).json({ success: false, message: 'Putaway not found' });
     }

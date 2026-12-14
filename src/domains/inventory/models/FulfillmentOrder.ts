@@ -11,6 +11,7 @@ export interface IFulfillmentOrder extends Document {
   pickBin?: string;
   itemsCount: number;
   priority: 'Urgent' | 'High' | 'Standard';
+  serialWorkflow?: boolean;
   stage: 'To Pick' | 'Picked' | 'Packed' | 'Shipped';
   date: Date;
   notes?: string;
@@ -30,6 +31,7 @@ const FulfillmentOrderSchema: Schema = new Schema({
   pickBin: { type: String, default: 'BIN-A1' },
   itemsCount: { type: Number, default: 1 },
   priority: { type: String, enum: ['Urgent', 'High', 'Standard'], default: 'High' },
+  serialWorkflow: Boolean,
   stage: { type: String, enum: ['To Pick', 'Picked', 'Packed', 'Shipped'], default: 'To Pick' },
   date: { type: Date, default: Date.now },
   notes: { type: String, default: '' },

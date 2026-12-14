@@ -1,3 +1,5 @@
+import { receiptAmounts } from './ReceiptAmounts';
+import { CurrencyService } from '../../books/services/currencyService';
 import mongoose from 'mongoose';
 import Invoice from '../models/Invoice';
 import RecurringInvoice from '../models/RecurringInvoice';
@@ -338,7 +340,7 @@ export class BillingReportsService {
    */
   static async getPaymentsReceivedLedger(orgId: string) {
     const filter = this.getOrgFilter(orgId);
-    const payments = await PaymentReceived.find(filter)
+    const payments = await PaymentReceived.find({ $and: [filter, { status: { $ne: 'Void' } }] })
       .populate('customer', 'displayName companyName name')
       .sort({ paymentDate: -1, createdAt: -1 })
       .lean();
@@ -355,13 +357,13 @@ export class BillingReportsService {
         paymentMode: p.paymentMode || 'Online',
         depositTo: p.depositTo || 'Bank Account',
         referenceNumber: p.referenceNumber || '-',
-        amount: p.amount || 0,
+        amount: receiptAmounts(p).baseNetDeposit, currency: p.baseCurrency, receiptCurrency: p.currency, ...receiptAmounts(p),
         unusedAmount: p.unusedAmount || 0,
         status: p.status || 'Success'
       };
     });
 
-    const totalCollected = rows.reduce((sum, r) => sum + r.amount, 0);
+    const totalCollected = rows.reduce((sum, r) => sum + r.baseNetDeposit, 0);
 
     return {
       summary: {
@@ -430,7 +432,7 @@ export class BillingReportsService {
     const [customers, invoices, payments] = await Promise.all([
       Customer.find(filter).lean(),
       Invoice.find({ ...filter, status: { $ne: 'Void' } }).lean(),
-      PaymentReceived.find(filter).lean()
+      PaymentReceived.find({ $and: [filter, { status: { $ne: 'Void' } }] }).lean()
     ]);
 
     const custMap = new Map<string, any>();
@@ -861,7 +863,7 @@ export class BillingReportsService {
     const [customers, invoices, payments] = await Promise.all([
       Customer.find(filter).lean(),
       Invoice.find({ ...filter, status: { $ne: 'Void' } }).lean(),
-      PaymentReceived.find(filter).lean()
+      PaymentReceived.find({ $and: [filter, { status: { $ne: 'Void' } }] }).lean()
     ]);
 
     const custMap = new Map<string, any>();
@@ -1196,37 +1198,22 @@ export class BillingReportsService {
    * 22b. Payment Gateway & Merchant Settlement
    */
   static async getGatewaySettlements(orgId: string) {
-    const filter = this.getOrgFilter(orgId);
-    const payments = await PaymentReceived.find(filter).populate('customer', 'displayName companyName name').lean();
-
-    const rows = payments.map((p: any) => {
-      const amt = p.amount || 0;
-      const fee = Math.round(amt * 0.02 * 100) / 100; // standard 2% gateway processing fee
-      const net = amt - fee;
-      const cust = p.customer;
-      const custName = (cust && typeof cust === 'object') ? (cust.displayName || cust.companyName || cust.name) : 'Customer';
-
-      return {
-        id: p._id.toString(),
-        settlementDate: p.paymentDate || p.date || p.createdAt,
-        gateway: p.paymentMode || 'Razorpay / Stripe',
-        referenceId: p.referenceNumber || p.paymentNumber || 'TXN',
-        customerName: custName,
-        grossAmount: amt,
-        gatewayFee: fee,
-        netSettlement: net,
-        status: p.status || 'Settled'
-      };
+    const currency = await CurrencyService.getBaseCurrency(orgId);
+    const payments = await PaymentReceived.find({ $and: [this.getOrgFilter(orgId), { status: { $ne: 'Void' } }] })
+      .populate('customer', 'displayName companyName name').lean();
+    const rows = payments.map((payment: any) => {
+      const amounts = receiptAmounts(payment);
+      return { id: String(payment._id), settlementDate: payment.paymentDate,
+        gateway: payment.paymentMode, paymentMode: payment.paymentMode, referenceId: payment.referenceNumber || payment.paymentNumber,
+        customerName: payment.customer?.displayName || payment.customer?.name || payment.customer?.companyName || 'Customer unavailable',
+        grossAmount: amounts.baseGrossAmount, gatewayFee: amounts.baseBankCharges, withholding: amounts.baseWithholding,
+        netSettlement: amounts.baseNetDeposit, currency, receiptCurrency: payment.currency || currency,
+        receiptGrossAmount: amounts.grossAmount, receiptNetDeposit: amounts.netDeposit, status: payment.status };
     });
-
-    return {
-      summary: {
-        grossProcessed: rows.reduce((s, r) => s + r.grossAmount, 0),
-        totalFees: rows.reduce((s, r) => s + r.gatewayFee, 0),
-        netPayouts: rows.reduce((s, r) => s + r.netSettlement, 0)
-      },
-      rows
-    };
+    return { currency, collectionMethod: 'Manual receipts', summary: {
+      grossProcessed: rows.reduce((sum, row) => sum + row.grossAmount, 0), totalFees: rows.reduce((sum, row) => sum + row.gatewayFee, 0),
+      totalWithholding: rows.reduce((sum, row) => sum + row.withholding, 0), netPayouts: rows.reduce((sum, row) => sum + row.netSettlement, 0)
+    }, rows };
   }
 
   // ==========================================
@@ -1296,7 +1283,7 @@ export class BillingReportsService {
   static async getCashFlow(orgId: string) {
     const filter = this.getOrgFilter(orgId);
     const [paymentsReceived, expenses] = await Promise.all([
-      PaymentReceived.find(filter).lean(),
+      PaymentReceived.find({ $and: [filter, { status: { $ne: 'Void' } }] }).lean(),
       Expense.find(filter as any).lean()
     ]);
 

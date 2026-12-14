@@ -1,6 +1,7 @@
 import mongoose, { Schema, Document } from 'mongoose';
 
 export interface ITransferOrderItem {
+  _id?: mongoose.Types.ObjectId;
   item: mongoose.Types.ObjectId;
   quantity: number;
   fromBin?: string;
@@ -8,6 +9,12 @@ export interface ITransferOrderItem {
   serialNumbers?: string[];
   batchNo?: string;
   unitCost?: number;
+  receivedQuantity?: number;
+  receivedSerialNumbers?: string[];
+  costMovementId?: mongoose.Types.ObjectId;
+  transitCostLayerId?: mongoose.Types.ObjectId;
+  dispatchedAmountMinor?: number;
+  receivedAmountMinor?: number;
 }
 
 export interface ITransferOrder extends Document {
@@ -20,6 +27,9 @@ export interface ITransferOrder extends Document {
   status: 'Draft' | 'In Transit' | 'Received' | 'Cancelled';
   approvalStatus?: 'Draft' | 'Pending' | 'Approved' | 'Rejected';
   dispatchDate?: Date;
+  booksPosting?: boolean;
+  receiptRequests?: { requestId: string; fingerprint: string }[];
+  shortageReports?: { requestId: string; reason: string; date: Date; actorId: string; items: { lineId: string; serialNumbers: string[] }[] }[];
   receivedDate?: Date;
   carrier?: string;
   trackingNumber?: string;
@@ -42,6 +52,9 @@ const TransferOrderSchema: Schema = new Schema({
   status: { type: String, enum: ['Draft', 'In Transit', 'Received', 'Cancelled'], default: 'Draft' },
   approvalStatus: { type: String, enum: ['Draft', 'Pending', 'Approved', 'Rejected'], default: 'Draft' },
   dispatchDate: { type: Date },
+  booksPosting: Boolean,
+  receiptRequests: [{ _id: false, requestId: String, fingerprint: String }],
+  shortageReports: [{ _id: false, requestId: String, reason: String, date: Date, actorId: String, items: [{ _id: false, lineId: String, serialNumbers: [String] }] }],
   receivedDate: { type: Date },
   carrier: { type: String, default: '' },
   trackingNumber: { type: String, default: '' },
@@ -53,7 +66,11 @@ const TransferOrderSchema: Schema = new Schema({
     toBin: { type: String, default: '' },
     serialNumbers: [{ type: String }],
     batchNo: { type: String, default: '' },
-    unitCost: { type: Number, default: 0 }
+    unitCost: { type: Number, default: 0 },
+    batchExpiryDate: String, batchMfgDate: String,
+    costMovementId: { type: Schema.Types.ObjectId, ref: 'InventoryCostMovement' },
+    transitCostLayerId: { type: Schema.Types.ObjectId, ref: 'InventoryCostLayer' },
+    receivedQuantity: Number, receivedSerialNumbers: [String], dispatchedAmountMinor: Number, receivedAmountMinor: Number
   }],
   dispatchedBy: { type: String },
   receivedBy: { type: String },

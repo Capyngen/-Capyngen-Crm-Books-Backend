@@ -1,78 +1,141 @@
-﻿import { Request, Response, NextFunction } from 'express';
+import type { Request, Response, NextFunction } from 'express';
+import mongoose, { type ClientSession } from 'mongoose';
 import { Role } from '../models/Role';
+import { UserOrganization } from '../models/UserOrganization';
 import { requestContext } from '../../../context';
+import { workspaceHasProduct } from '../../../core/middlewares/entitlements';
 
-export const getRoles = async (req: Request, res: Response, next: NextFunction) => {
+function roleError(message: string, statusCode = 400) {
+  return Object.assign(new Error(message), { statusCode });
+}
+
+function workspaceId() {
+  const orgId = requestContext.getStore()?.orgId;
+  if (!orgId) throw roleError('Authenticated workspace is required', 401);
+  return orgId;
+}
+
+function permissionObject(value: unknown): Record<string, any> {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, any> : {};
+}
+
+export function mergeRolePermissions(req: Request, submitted: unknown, previous?: unknown) {
+  const old = permissionObject(previous);
+  const incoming = permissionObject(submitted);
+  const next: Record<string, any> = { ...incoming, apps: { ...permissionObject(incoming.apps) } };
+  for (const product of ['books', 'billing', 'inventory']) {
+    if (workspaceHasProduct(req, product)) continue;
+    delete next[product];
+    delete next.apps[product];
+    if (old[product] !== undefined) next[product] = old[product];
+    if (old.apps?.[product] !== undefined) next.apps[product] = old.apps[product];
+  }
+  delete next.accounts;
+  delete next.apps.accounts;
+  return next;
+}
+
+function roleId(value: unknown) {
+  if (!mongoose.isValidObjectId(value)) throw roleError('Role not found', 404);
+  return String(value);
+}
+
+function validatePermissionTree(value: unknown, depth = 0) {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || depth > 8) throw roleError('Permissions must contain nested objects and boolean actions');
+  for (const [key, child] of Object.entries(value)) {
+    if (['__proto__', 'constructor', 'prototype'].includes(key)) throw roleError('Invalid permission key');
+    if (typeof child === 'boolean') continue;
+    validatePermissionTree(child, depth + 1);
+  }
+}
+
+async function roleInput(req: Request, orgId: string, session?: ClientSession, editingId?: string) {
+  const { name, description, parentRoleId, permissions } = req.body || {};
+  if (typeof name !== 'string' || !name.trim() || name.trim().length > 120) {
+    throw roleError('Enter a role name of 1 to 120 characters');
+  }
+  if (description !== undefined && (typeof description !== 'string' || description.length > 500)) {
+    throw roleError('Role description must be at most 500 characters');
+  }
+  if (permissions === undefined || permissionObject(permissions) !== permissions) {
+    throw roleError('Enter valid role permissions');
+  }
+  validatePermissionTree(permissions);
+  if (parentRoleId && !mongoose.isValidObjectId(parentRoleId)) throw roleError('Choose a valid parent role');
+  const visited = new Set(editingId ? [editingId] : []);
+  let ancestor = parentRoleId;
+  while (ancestor) {
+    const id = String(ancestor);
+    if (visited.has(id)) throw roleError('A role cannot inherit from itself or one of its descendants');
+    visited.add(id);
+    const parent = await Role.findOne({ _id: id, orgId }).select('parentRoleId').session(session ?? null);
+    if (!parent) throw roleError('The parent role is unavailable');
+    ancestor = parent.parentRoleId;
+  }
+  return { name: name.trim(), description: description?.trim(), parentRoleId: parentRoleId || undefined, permissions };
+}
+
+function respondToRoleError(error: unknown, next: NextFunction) {
+  if (error instanceof mongoose.mongo.MongoServerError && error.code === 11000) {
+    next(roleError('This role name already exists', 409));
+    return;
+  }
+  next(error);
+}
+
+export const getRoles = async (_req: Request, res: Response, next: NextFunction) => {
   try {
-    const orgId = requestContext.getStore()?.orgId;
-    if (!orgId) return res.status(400).json({ success: false, message: 'Missing orgId' });
-
-    const roles = await Role.find({ orgId }).lean();
-    res.status(200).json({ success: true, data: roles });
+    const roles = await Role.find({ orgId: workspaceId() }).sort({ name: 1 }).lean();
+    res.json({ success: true, data: roles });
   } catch (error) { next(error); }
 };
 
 export const createRole = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const orgId = requestContext.getStore()?.orgId;
-    if (!orgId) return res.status(400).json({ success: false, message: 'Missing orgId' });
-
-    const { name, description, parentRoleId, permissions } = req.body;
-    
-    // Ensure parent role is within the same org
-    if (parentRoleId) {
-      const parent = await Role.findOne({ _id: parentRoleId, orgId });
-      if (!parent) return res.status(400).json({ success: false, message: 'Invalid parent role' });
-    }
-
-    const role = new Role({ orgId, name, description, parentRoleId, permissions });
-    await role.save();
-    
-    res.status(201).json({ success: true, data: role });
-  } catch (error) { next(error); }
+    const orgId = workspaceId();
+    const input = await roleInput(req, orgId);
+    const doc = await Role.create({ ...input, orgId, permissions: mergeRolePermissions(req, input.permissions) });
+    res.status(201).json({ success: true, data: doc });
+  } catch (error) { respondToRoleError(error, next); }
 };
 
 export const updateRole = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const orgId = requestContext.getStore()?.orgId;
-    const roleId = req.params.id;
-    const { name, description, parentRoleId, permissions } = req.body;
-
-    const role = await Role.findOneAndUpdate(
-      { _id: roleId, orgId },
-      { name, description, parentRoleId, permissions },
-      { new: true }
-    );
-    
-    if (!role) return res.status(404).json({ success: false, message: 'Role not found' });
-    res.status(200).json({ success: true, data: role });
-  } catch (error) { next(error); }
+    const orgId = workspaceId();
+    const id = roleId(req.params.id);
+    const doc = await mongoose.connection.transaction(async session => {
+      const role = await Role.findOne({ _id: id, orgId }).session(session);
+      if (!role) throw roleError('Role not found', 404);
+      const input = await roleInput(req, orgId, session, id);
+      role.set({ ...input, permissions: mergeRolePermissions(req, input.permissions, role.permissions) });
+      return role.save({ session });
+    });
+    res.json({ success: true, data: doc });
+  } catch (error) { respondToRoleError(error, next); }
 };
 
 export const deleteRole = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const orgId = requestContext.getStore()?.orgId;
-    const roleId = req.params.id;
-
-    const role = await Role.findOneAndDelete({ _id: roleId, orgId });
-    if (!role) return res.status(404).json({ success: false, message: 'Role not found' });
-    
-    // Unassign this role from children
-    await Role.updateMany({ parentRoleId: roleId, orgId }, { $unset: { parentRoleId: 1 } });
-    
-    res.status(200).json({ success: true, message: 'Role deleted' });
+    const orgId = workspaceId();
+    const id = roleId(req.params.id);
+    await mongoose.connection.transaction(async session => {
+      if (await UserOrganization.exists({ orgId, roleId: id, status: { $in: ['Active', 'Invited'] } }).session(session)) {
+        throw roleError('Reassign users before deleting this role', 409);
+      }
+      if (await Role.exists({ orgId, parentRoleId: id }).session(session)) {
+        throw roleError('Reassign child roles before deleting this role', 409);
+      }
+      const removed = await Role.findOneAndDelete({ _id: id, orgId }).session(session);
+      if (!removed) throw roleError('Role not found', 404);
+    });
+    res.json({ success: true, message: 'Role deleted' });
   } catch (error) { next(error); }
 };
 
-
 export const getRoleById = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const orgId = requestContext.getStore()?.orgId;
-    if (!orgId) return res.status(400).json({ success: false, message: 'Missing orgId' });
-
-    const role = await Role.findOne({ _id: req.params.id, orgId }).lean();
-    if (!role) return res.status(404).json({ success: false, message: 'Role not found' });
-    
-    res.status(200).json({ success: true, data: role });
+    const doc = await Role.findOne({ _id: roleId(req.params.id), orgId: workspaceId() }).lean();
+    if (!doc) throw roleError('Role not found', 404);
+    res.json({ success: true, data: doc });
   } catch (error) { next(error); }
 };

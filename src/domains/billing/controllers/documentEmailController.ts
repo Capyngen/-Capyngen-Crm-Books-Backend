@@ -1,4 +1,8 @@
+import { customerAccess } from '../services/CustomerWorkspaceAccess';
+import { getCustomerReceivableStatement } from '../services/CustomerStatementService';
 import { Request, Response } from 'express';
+import { vendorAccess } from '../../inventory/services/VendorMasterService';
+import { getVendorPayableStatement } from '../../inventory/services/VendorStatementService';
 import mongoose from 'mongoose';
 import Invoice from '../models/Invoice';
 import Quote from '../models/Quote';
@@ -218,50 +222,51 @@ export const dispatchDocumentByEmail = async (kind: EmailDocumentKind, req: Requ
       extraFields.push({ label: 'Billing Frequency', value: String(doc.repeatEvery || 'Monthly') });
       moduleLink = `/billing/sales/subscriptions/${doc._id}`;
     } else if (kind === 'customer_statement') {
+      await customerAccess(req, 'statement');
       doc = await Customer.findOne({ _id: id, ...tenantFilter });
       if (!doc) return res.status(404).json({ success: false, message: 'Customer not found' });
+      const statement = await getCustomerReceivableStatement(orgId, id, { startDate: req.body?.startDate, endDate: req.body?.endDate });
       recipientEmail = pickPartyEmail(doc, customTo);
-      recipientName = doc.displayName || doc.name || 'Valued Customer';
-      const invs = await Invoice.find({ ...tenantFilter, customer: doc._id, status: { $ne: 'Void' } })
-        .sort({ invoiceDate: -1 })
-        .limit(20)
-        .lean();
-      const totalBilled = invs.reduce((s: number, i: any) => s + Number(i.total || 0), 0);
-      const totalBalance = invs.reduce((s: number, i: any) => s + Number(i.balanceDue ?? i.total ?? 0), 0);
-      docTitle = 'Statement of Account';
+      recipientName = doc.displayName || doc.name || 'Customer';
+      docTitle = 'Customer Statement (Posted Receivable Ledger)';
       docNumber = `STMT-${String(doc._id).slice(-6).toUpperCase()}`;
-      docDate = new Date();
-      totalAmount = totalBilled;
-      balanceDue = totalBalance;
-      currency = doc.currency || 'INR';
-      items = invs.map((i: any) => ({
-        name: `${i.invoiceNumber} (${new Date(i.invoiceDate).toLocaleDateString('en-IN')})`,
-        quantity: 1,
-        rate: Number(i.total || 0),
-        amount: Number(i.balanceDue ?? i.total ?? 0),
-      }));
+      docDate = statement.period.endDate;
+      currency = statement.currency;
+      totalAmount = statement.closingBalance;
+      balanceDue = statement.closingBalance;
+      extraFields = [
+        { label: 'Statement basis', value: statement.basis },
+        { label: 'Opening receivable balance', value: String(statement.openingBalance) },
+        { label: 'Total debits', value: String(statement.totalDebit) },
+        { label: 'Total credits', value: String(statement.totalCredit) },
+        { label: 'Transaction count', value: String(statement.transactions.length) }
+      ];
+      items = statement.transactions.map(line => ({ name: `${line.date} | ${line.type} | ${line.reference}`,
+        quantity: 1, rate: line.debit - line.credit, amount: line.debit - line.credit }));
       moduleLink = `/books/sales/customers/${doc._id}`;
     } else if (kind === 'vendor_statement') {
+      await vendorAccess(req, 'statement');
       doc = await Vendor.findOne({ _id: id, ...tenantFilter });
       if (!doc) return res.status(404).json({ success: false, message: 'Vendor not found' });
+      const statement = await getVendorPayableStatement(orgId, id, { startDate: req.body?.startDate, endDate: req.body?.endDate });
       recipientEmail = pickPartyEmail(doc, customTo);
-      recipientName = doc.displayName || doc.companyName || doc.name || 'Vendor Partner';
-      const bills = await Bill.find({ ...tenantFilter, vendorId: doc._id, status: { $ne: 'Void' } })
-        .sort({ billDate: -1 })
-        .limit(20)
-        .lean();
-      const totalBilled = bills.reduce((s: number, b: any) => s + Number(b.totalAmount ?? b.total ?? 0), 0);
-      const totalBalance = bills.reduce((s: number, b: any) => s + Number(b.balanceDue ?? b.totalAmount ?? b.total ?? 0), 0);
-      docTitle = 'Vendor Statement';
+      recipientName = doc.displayName || doc.companyName || 'Vendor';
+      docTitle = 'Vendor Statement (Posted Payable Ledger)';
       docNumber = `VSTMT-${String(doc._id).slice(-6).toUpperCase()}`;
-      docDate = new Date();
-      totalAmount = totalBilled;
-      balanceDue = totalBalance;
-      items = bills.map((b: any) => ({
-        name: `${b.billNumber || 'BILL'} (${new Date(b.billDate || b.createdAt).toLocaleDateString('en-IN')})`,
-        quantity: 1,
-        rate: Number(b.totalAmount ?? b.total ?? 0),
-        amount: Number(b.balanceDue ?? b.totalAmount ?? b.total ?? 0),
+      docDate = statement.period.endDate;
+      currency = statement.currency;
+      totalAmount = statement.closingBalance;
+      balanceDue = statement.closingBalance;
+      extraFields = [
+        { label: 'Statement basis', value: statement.basis },
+        { label: 'Opening payable balance', value: String(statement.openingBalance) },
+        { label: 'Total debits', value: String(statement.totalDebit) },
+        { label: 'Total credits', value: String(statement.totalCredit) },
+        { label: 'Transaction count', value: String(statement.transactions.length) }
+      ];
+      items = statement.transactions.map(line => ({
+        name: `${line.date} | ${line.type} | ${line.reference}`, quantity: 1,
+        rate: line.credit - line.debit, amount: line.credit - line.debit
       }));
       moduleLink = `/books/purchases/vendors/${doc._id}`;
     }

@@ -18,14 +18,7 @@ export const resolveStrictOrgId = (reqOrOrgId?: Request | string | any): string 
       (reqOrOrgId as any).org?._id ||
       (reqOrOrgId as any).user?.companyId ||
       (reqOrOrgId as any).user?.orgId ||
-      requestContext.getStore()?.orgId ||
-      (reqOrOrgId as any).headers?.['x-org-id'] ||
-      (reqOrOrgId as any).headers?.['x-organization-id'] ||
-      (reqOrOrgId as any).headers?.['x-company-id'] ||
-      (reqOrOrgId as any).body?.companyId ||
-      (reqOrOrgId as any).body?.orgId ||
-      (reqOrOrgId as any).query?.companyId ||
-      (reqOrOrgId as any).query?.orgId;
+      requestContext.getStore()?.orgId;
   } else {
     try {
       rawOrgId = requestContext.getStore()?.orgId;

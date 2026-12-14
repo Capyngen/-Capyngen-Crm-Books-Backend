@@ -2,7 +2,9 @@ import { Request, Response } from 'express';
 import mongoose from 'mongoose';
 import Package from '../models/Package';
 import SalesOrder from '../../billing/models/SalesOrder';
-import { buildTenantFilter } from '../../../core/utils/tenantFilter';
+import { receiptError } from '../services/receiptError';
+import { allocateSerializedPackage, hasTrackedStock, progressSerializedPackage, serializedPickOptions } from '../services/OutboundSerialService';
+import { buildTenantFilter, resolveStrictOrgId } from '../../../core/utils/tenantFilter';
 
 export const getPackages = async (req: Request, res: Response) => {
   try {
@@ -35,7 +37,17 @@ export const createPackage = async (req: Request, res: Response) => {
     const orgIdStr = orgId ? orgId.toString() : '';
     const orgIdObj = (orgIdStr && mongoose.Types.ObjectId.isValid(orgIdStr)) ? new mongoose.Types.ObjectId(orgIdStr) : null;
 
-    const data = req.body;
+    const data = req.body || {};
+    const scope = resolveStrictOrgId(req);
+    if (!scope) throw receiptError('Organization context is required', 401);
+    const order = mongoose.isValidObjectId(data.salesOrderId)
+      ? await SalesOrder.findOne({ ...buildTenantFilter(scope), _id: data.salesOrderId }).select('items') : null;
+    if (data.serialCustody === true || await hasTrackedStock(scope, [...(Array.isArray(data.items) ? data.items : []), ...(order?.items || [])])) {
+      const doc = await allocateSerializedPackage(scope, data);
+      return res.status(201).json({ success: true, data: doc });
+    }
+    delete data.serialCustody;
+    delete data.shipmentId;
     if (!data.packageNumber) {
       data.packageNumber = `PKG-${Date.now().toString().slice(-6)}`;
     }
@@ -51,7 +63,7 @@ export const createPackage = async (req: Request, res: Response) => {
         const query = data.salesOrderId 
           ? { _id: data.salesOrderId } 
           : { salesOrderNumber: data.salesOrderNumber };
-        await SalesOrder.updateOne(query, {
+        await SalesOrder.updateOne({ ...query, ...buildTenantFilter(scope) }, {
           $set: { fulfillmentStatus: 'Partially Fulfilled' }
         });
       } catch (e) {
@@ -62,7 +74,7 @@ export const createPackage = async (req: Request, res: Response) => {
     res.status(201).json({ success: true, data: newPackage });
   } catch (error: any) {
     console.error('Error creating package:', error);
-    res.status(500).json({ success: false, message: error.message || 'Server error' });
+    res.status(error.statusCode || 500).json({ success: false, message: error.message || 'Server error' });
   }
 };
 
@@ -70,7 +82,9 @@ export const updatePackage = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const tenantFilter = buildTenantFilter(req);
-    const updated = await Package.findOneAndUpdate({ _id: id, ...tenantFilter }, { $set: req.body }, { new: true }).lean();
+    const changes = { ...req.body };
+    for (const field of ['serialCustody', 'shipmentId', 'orgId', 'companyId']) delete changes[field];
+    const updated = await Package.findOneAndUpdate({ _id: id, ...tenantFilter, serialCustody: { $ne: true } }, { $set: changes }, { new: true }).lean();
     if (!updated) {
       return res.status(404).json({ success: false, message: 'Package not found' });
     }
@@ -84,7 +98,7 @@ export const deletePackage = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const tenantFilter = buildTenantFilter(req);
-    const deleted = await Package.findOneAndDelete({ _id: id, ...tenantFilter });
+    const deleted = await Package.findOneAndDelete({ _id: id, ...tenantFilter, serialCustody: { $ne: true } });
     if (!deleted) {
       return res.status(404).json({ success: false, message: 'Package not found' });
     }
@@ -93,3 +107,27 @@ export const deletePackage = async (req: Request, res: Response) => {
     res.status(500).json({ success: false, message: error.message || 'Server error' });
   }
 };
+
+
+export const getPackagePickOptions = async (req: Request, res: Response) => {
+  try {
+    const orgId = resolveStrictOrgId(req);
+    if (!orgId) throw receiptError('Organization context is required', 401);
+    const items = await serializedPickOptions(orgId, String(req.query.salesOrderId || ''), String(req.query.warehouseId || ''));
+    res.json({ success: true, data: { items } });
+  } catch (error: any) { res.status(error.statusCode || 500).json({ success: false, message: error.message }); }
+};
+
+export function packageCustodyAction(action: 'pick' | 'pack' | 'cancel') {
+  return async (req: Request, res: Response) => {
+    try {
+      const orgId = resolveStrictOrgId(req);
+      if (!orgId) throw receiptError('Organization context is required', 401);
+      if (!mongoose.isValidObjectId(req.params.id)) throw receiptError('Package not found', 404);
+      const user = (req as any).user;
+      const actor = { userId: String(user?._id || user?.id || 'system'), name: user?.displayName || user?.name || 'Warehouse operator', role: user?.role || 'Warehouse operator' };
+      const data = await progressSerializedPackage(orgId, String(req.params.id), action, req.body || {}, actor);
+      res.json({ success: true, data });
+    } catch (error: any) { res.status(error.statusCode || 500).json({ success: false, message: error.message }); }
+  };
+}

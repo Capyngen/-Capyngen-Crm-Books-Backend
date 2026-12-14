@@ -1,9 +1,11 @@
-import { Router, Request, Response } from 'express';
+import { Router, Request, Response, NextFunction } from 'express';
 import crypto from 'crypto';
 import { WebhookSubscription, WebhookDeliveryLog, LifecycleEvent } from '../../../core/models/WebhookSubscription';
 import ExpenseModel from '../../books/models/Expense';
 import Journal from '../../books/models/Journal';
 import { resolveStrictOrgId } from '../../../core/utils/tenantFilter';
+import { getWorkspaceActor } from '../../../core/services/workspaceActor';
+import { retryFailedWebhooks, WebhookOutbox } from '../services/WebhookOutboxService';
 import { WebhookDispatcherService } from '../services/WebhookDispatcherService';
 
 const router = Router();
@@ -16,6 +18,16 @@ const resolveOrgId = (req: Request): string => {
   }
   return orgId;
 };
+
+const requireWebhookAdministrator = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const actor = await getWorkspaceActor(req, resolveOrgId(req));
+    if (!actor?.isAdmin) return res.status(403).json({ success: false, message: 'Workspace administrator permission is required for webhook configuration' });
+    next();
+  } catch (error: any) { res.status(error.statusCode || 403).json({ success: false, message: error.message }); }
+};
+router.use('/subscriptions', requireWebhookAdministrator);
+router.post('/emit', requireWebhookAdministrator);
 
 // -------------------------------------------------------------
 // 1. OUTBOUND WEBHOOK SUBSCRIPTIONS (CRUD & MANAGEMENT)
@@ -244,6 +256,25 @@ router.get('/subscriptions/:id/logs', async (req: Request, res: Response) => {
 // -------------------------------------------------------------
 // 2. LIFECYCLE EVENTS STREAM
 // -------------------------------------------------------------
+
+router.post('/:eventId/retry', async (req: Request, res: Response) => {
+  try {
+    const orgId = resolveOrgId(req);
+    const actor = await getWorkspaceActor(req, orgId);
+    if (!actor?.isAdmin) return res.status(403).json({ success: false, message: 'Workspace administrator permission is required to retry integration deliveries' });
+    res.json({ success: true, data: await retryFailedWebhooks(orgId, String(req.params.eventId)) });
+  } catch (error: any) { res.status(error.statusCode || 400).json({ success: false, message: error.message }); }
+});
+
+router.get('/:eventId/deliveries', async (req: Request, res: Response) => {
+  try {
+    const orgId = resolveOrgId(req);
+    const actor = await getWorkspaceActor(req, orgId);
+    if (!actor?.isAdmin) return res.status(403).json({ success: false, message: 'Workspace administrator permission is required to inspect integration deliveries' });
+    const jobs = await WebhookOutbox.find({ orgId, eventId: req.params.eventId }).select('-leaseToken').lean();
+    res.json({ success: true, data: jobs });
+  } catch (error: any) { res.status(error.statusCode || 400).json({ success: false, message: error.message }); }
+});
 
 // GET /api/v1/billing/events - Query events stream
 router.get('/', async (req: Request, res: Response) => {

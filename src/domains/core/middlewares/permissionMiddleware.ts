@@ -1,42 +1,28 @@
-import { Request, Response, NextFunction } from 'express';
+import type { Request, Response, NextFunction } from 'express';
+import { workspaceHasProduct } from '../../../core/middlewares/entitlements';
 import { requestContext } from '../../../context';
 
-export const requirePermission = (module: string, action: string) => {
-  return (req: Request, res: Response, next: NextFunction) => {
+type SettingsAction = 'view' | 'create' | 'edit' | 'delete';
+
+export const requirePermission = (module: string, entity: string, action: SettingsAction = 'view') =>
+  (req: Request, res: Response, next: NextFunction) => {
     const ctx = requestContext.getStore();
-    console.log("Permission Check ctx:", ctx);
-    
-    // If no context, or no user/org, deny
-    if (!ctx || !ctx.userId || !ctx.orgId) {
-      return res.status(401).json({ success: false, message: 'Unauthorized: Missing Auth Headers' });
+    if (!ctx?.userId || !ctx.orgId) {
+      return res.status(401).json({ success: false, message: 'Authenticated workspace context is required' });
     }
+    if (ctx.isAdmin) return next();
 
-    // Admin bypasses all checks
-    if (ctx.isAdmin) {
-      return next();
-    }
-
-    // Check specific permission
     const permissions = ctx.permissions || {};
-    
-    // Assume we are checking 'books' app for now, fallback to root if not nested
-    const appPerms = permissions['books'] || permissions;
-    const modulePerms = appPerms[module];
+    const scopes = [permissions, ...['books', 'billing', 'inventory'].flatMap(product =>
+      !(req as any).tenant || workspaceHasProduct(req, product) ? [permissions[product]] : []
+    )];
+    const permitted = scopes.some(scope => {
+      const group = scope?.[module];
+      const resource = group?.[entity];
+      return group === true || group?.full === true || resource === true ||
+        resource?.full === true || resource?.[action] === true;
+    });
+    if (permitted) return next();
 
-    if (modulePerms) {
-      if (modulePerms === true || modulePerms.full === true || modulePerms[action] === true) {
-        return next();
-      }
-      if (typeof modulePerms[action] === 'object') {
-        const actObj = modulePerms[action];
-        if (actObj.view === true || actObj.create === true || actObj.edit === true || actObj.full === true) {
-          return next();
-        }
-      }
-    }
-
-    return res.status(403).json({ success: false, message: `Forbidden: Missing ${module}.${action} permission` });
-
-    next();
+    return res.status(403).json({ success: false, message: 'Missing permission to ' + action + ' ' + entity + '.' });
   };
-};

@@ -1,9 +1,13 @@
 import { requestContext } from '../../../context';
 import { Request, Response, NextFunction } from 'express';
+import mongoose from 'mongoose';
+import { lockSalesOrderBilling, requiresShipmentBilling, shipmentBillingError } from '../../billing/services/ShipmentInvoiceService';
 import DeliveryChallan from '../models/DeliveryChallan';
 import Invoice from '../../billing/models/Invoice';
 import { ApprovalWorkflowService } from '../../../core/services/ApprovalWorkflowService';
 import { PostingEngine } from '../../books/services/PostingEngine';
+import { hasTrackedStock } from '../services/OutboundSerialService';
+import { receiptError } from '../services/receiptError';
 import Item from '../models/Item';
 import { scopedIdFilter } from '../../../core/utils/tenantFilter';
 
@@ -11,6 +15,9 @@ export const createDeliveryChallan = async (req: Request, res: Response, next: N
   try {
     const { orgId, user, userId, userRole, roleId } = await ApprovalWorkflowService.resolveUserContext(req);
 
+    if (Array.isArray(req.body.items) && await hasTrackedStock(orgId, req.body.items)) {
+      throw receiptError('Dispatch serial-tracked goods through the warehouse package workflow');
+    }
     let challanNumber = req.body.challanNumber;
     if (!challanNumber) {
       let nextNum = (await DeliveryChallan.countDocuments({ $or: [{ orgId }, { companyId: orgId }] })) + 1;
@@ -144,6 +151,11 @@ export const updateDeliveryChallan = async (req: Request, res: Response, next: N
     if (orgId) {
       filter.$or = [{ companyId: orgId }, { orgId }];
     }
+    if (!orgId) throw receiptError('Organization context is required', 401);
+    const existing = await DeliveryChallan.findOne(filter).select('items');
+    if (await hasTrackedStock(orgId, [...(existing?.items || []), ...(Array.isArray(req.body.items) ? req.body.items : [])])) {
+      throw receiptError('Use the warehouse package workflow for serialized goods');
+    }
     const challan = await DeliveryChallan.findOneAndUpdate(filter, req.body, {
       new: true,
       runValidators: true
@@ -180,50 +192,60 @@ export const convertToInvoice = async (req: Request, res: Response, next: NextFu
   try {
     const { orgId, user, userId } = await ApprovalWorkflowService.resolveUserContext(req);
     if (!orgId) return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
-    const dc = await DeliveryChallan.findOne(scopedIdFilter(String(req.params.id), orgId));
-    if (!dc) return res.status(404).json({ success: false, message: 'Delivery Challan not found' });
+    const invoice = await mongoose.connection.transaction(async session => {
+      const dc = await DeliveryChallan.findOne(scopedIdFilter(String(req.params.id), orgId)).session(session);
+      if (!dc) throw shipmentBillingError('Delivery Challan not found.', 404);
+      if (dc.invoiceId) throw shipmentBillingError('This delivery challan already has a linked invoice.');
+      if (dc.salesOrderId) {
+        await lockSalesOrderBilling(orgId, String(dc.salesOrderId), session);
+        if (await requiresShipmentBilling(orgId, String(dc.salesOrderId), session)) {
+          throw shipmentBillingError('Issue this invoice from the linked shipment to use eligible quantities.');
+        }
+      }
 
-    let nextNum = (await Invoice.countDocuments({ $or: [{ orgId }, { companyId: orgId }] })) + 1;
-    let invoiceNumber = `INV-${String(nextNum).padStart(5, '0')}`;
-    while (await Invoice.findOne({ invoiceNumber, $or: [{ orgId }, { companyId: orgId }] })) {
-      nextNum++;
-      invoiceNumber = `INV-${String(nextNum).padStart(5, '0')}`;
-    }
+      let nextNum = (await Invoice.countDocuments({ $or: [{ orgId }, { companyId: orgId }] })) + 1;
+      let invoiceNumber = `INV-${String(nextNum).padStart(5, '0')}`;
+      while (await Invoice.findOne({ invoiceNumber, $or: [{ orgId }, { companyId: orgId }] })) {
+        nextNum++;
+        invoiceNumber = `INV-${String(nextNum).padStart(5, '0')}`;
+      }
 
-    const invItems = (dc.items || []).map((item: any) => ({
-      item: item.item,
-      description: item.description,
-      quantity: item.quantity,
-      rate: item.rate,
-      amount: item.amount
-    }));
+      const invItems = (dc.items || []).map((item: any) => ({
+        item: item.item,
+        description: item.description,
+        quantity: item.quantity,
+        rate: item.rate,
+        amount: item.amount
+      }));
 
-    const invoice = await Invoice.create({
-      orgId,
-      companyId: orgId,
-      invoiceNumber,
-      customer: dc.customer,
-      referenceNumber: dc.challanNumber,
-      salesOrderId: dc.salesOrderId,
-      invoiceDate: new Date(),
-      items: invItems,
-      subTotal: dc.subTotal,
-      discountType: dc.discountType,
-      discountValue: dc.discountValue,
-      discount: dc.discount,
-      total: dc.total,
-      balanceDue: dc.total,
-      notes: dc.notes,
-      terms: dc.terms,
-      status: 'Open',
-      approvalStatus: 'Approved',
-      postingStatus: 'Posted',
-      createdBy: userId
+      const invoice = await new Invoice({
+        orgId,
+        companyId: orgId,
+        invoiceNumber,
+        customer: dc.customer,
+        referenceNumber: dc.challanNumber,
+        salesOrderId: dc.salesOrderId,
+        invoiceDate: new Date(),
+        items: invItems,
+        subTotal: dc.subTotal,
+        discountType: dc.discountType,
+        discountValue: dc.discountValue,
+        discount: dc.discount,
+        total: dc.total,
+        balanceDue: dc.total,
+        notes: dc.notes,
+        terms: dc.terms,
+        status: 'Open',
+        approvalStatus: 'Approved',
+        postingStatus: 'Posted',
+        createdBy: userId
+      }).save({ session });
+
+      dc.invoiceId = invoice._id;
+      dc.status = 'Closed';
+      await dc.save({ session });
+      return invoice;
     });
-
-    dc.invoiceId = invoice._id;
-    dc.status = 'Closed';
-    await dc.save();
 
     // GL Posting for Invoice
     await PostingEngine.handleEvent('INVOICE_APPROVED', {

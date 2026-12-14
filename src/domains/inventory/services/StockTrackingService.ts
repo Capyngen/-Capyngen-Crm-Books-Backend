@@ -30,7 +30,7 @@ export class StockTrackingService {
     // Filter active batches in warehouse (or global if warehouse not specified)
     const validBatches = item.batches.filter((b: any) => {
       const isMatchWh = !whIdStr || !b.warehouse || b.warehouse === whIdStr;
-      const isActive = b.status === 'Active' && b.quantity > 0;
+      const isActive = b.status === 'Active' && b.quantity > (b.committedQuantity || 0);
       const isNotExpired = !b.expiryDate || new Date(b.expiryDate) >= new Date();
       return isMatchWh && isActive && isNotExpired;
     });
@@ -47,7 +47,7 @@ export class StockTrackingService {
 
     for (const batch of validBatches) {
       if (remainingNeeded <= 0) break;
-      const pickQty = Math.min(batch.quantity, remainingNeeded);
+      const pickQty = Math.min(batch.quantity - (batch.committedQuantity || 0), remainingNeeded);
       batch.quantity -= pickQty;
       remainingNeeded -= pickQty;
 

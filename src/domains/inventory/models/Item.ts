@@ -38,7 +38,11 @@ export interface IItem extends Document {
   }[];
   serialNumbers?: {
     serialNo: string;
-    status: 'Available' | 'Committed' | 'Sold' | 'Damaged';
+    status: 'Available' | 'Committed' | 'Sold' | 'Damaged' | 'In Transit' | 'Consumed' | 'Voided';
+    productionId?: string;
+    transferId?: string;
+    packageId?: string;
+    salesOrderId?: string;
     warehouse?: string;
     bin?: string;
     addedDate?: string;
@@ -46,6 +50,7 @@ export interface IItem extends Document {
   }[];
   batches?: {
     batchNo: string;
+    committedQuantity?: number;
     mfgDate?: string;
     expiryDate?: string;
     quantity: number;
@@ -93,6 +98,8 @@ export interface IItem extends Document {
   purchaseRate: number;
   description?: string;
   stock: number;
+  stockOnHand?: number;
+  currentStock?: number;
   createdBy?: string;
   source?: 'books' | 'billing' | 'inventory' | 'pos' | 'system';
   isActive?: boolean;
@@ -144,16 +151,19 @@ const ItemSchema: Schema = new Schema({
     unitCost: { type: Number, default: 0 },
     notes: String
   }],
+  receivingSerialRevision: { type: Number, select: false },
   serialNumbers: [{
     serialNo: String,
-    status: { type: String, enum: ['Available', 'Committed', 'Sold', 'Damaged'], default: 'Available' },
+    status: { type: String, enum: ['Available', 'Committed', 'Sold', 'Damaged', 'In Transit', 'Consumed', 'Voided'], default: 'Available' },
     warehouse: String,
     bin: String,
     addedDate: String,
+    transferId: String, productionId: String, packageId: String, salesOrderId: String,
     warrantyExpiry: String
   }],
   batches: [{
     batchNo: String,
+    committedQuantity: { type: Number, default: 0 },
     mfgDate: String,
     expiryDate: String,
     quantity: { type: Number, default: 0 },
@@ -201,6 +211,8 @@ const ItemSchema: Schema = new Schema({
   purchaseRate: { type: Number, min: [0, 'Amount cannot be negative'], max: 100000000000000, set: (v: number) => Math.round(v * 100) / 100, required: true, default: 0 },
   description: { type: String, default: '' },
   stock: { type: Number, default: 0 },
+  stockOnHand: { type: Number },
+  currentStock: { type: Number },
   createdBy: { type: String, default: 'piyushsharma12452' },
   source: { type: String, enum: ['books', 'billing', 'inventory', 'pos', 'system'], default: 'inventory', index: true },
   isActive: { type: Boolean, default: true }

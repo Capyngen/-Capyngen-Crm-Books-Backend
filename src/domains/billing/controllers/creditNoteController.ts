@@ -1,7 +1,7 @@
-import Invoice from '../models/Invoice';
-import { requestContext } from '../../../context';
-import { LedgerService } from '../../books/services/ledgerService';
-import { PostingEngine } from '../../books/services/PostingEngine';
+import { customerCreditAccess } from './customerCreditActions';
+import { saveCustomerCredit } from '../services/CustomerCreditDocument';
+import { getWorkspaceActor } from '../../../core/services/workspaceActor';
+import { customerCreditAvailable } from '../services/CustomerCreditSettlement';
 import { Request, Response, NextFunction } from 'express';
 import CreditNote from '../models/CreditNote';
 import { ApprovalWorkflowService } from '../../../core/services/ApprovalWorkflowService';
@@ -9,111 +9,23 @@ import { buildTenantFilter, scopedIdFilter } from '../../../core/utils/tenantFil
 
 export const createCreditNote = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const { orgId, user, userId, userRole, roleId } = await ApprovalWorkflowService.resolveUserContext(req);
-    if (!orgId) {
-      return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
-    }
-
-    let creditNoteNumber = req.body.creditNoteNumber;
-    
-    if (!creditNoteNumber) {
-      let nextNum = (await CreditNote.countDocuments(buildTenantFilter(orgId))) + 1;
-      let isUnique = false;
-      while (!isUnique) {
-        creditNoteNumber = `CN-${String(nextNum).padStart(5, '0')}`;
-        const exists = await CreditNote.findOne({ creditNoteNumber, ...buildTenantFilter(orgId) });
-        if (exists) {
-          nextNum++;
-        } else {
-          isUnique = true;
-        }
-      }
-    }
-    
-    // Inherit salesperson from Invoice if linked (tenant-scoped)
-    if (req.body.invoiceId && !req.body.salesperson) {
-      const originalInvoice = await Invoice.findOne(scopedIdFilter(String(req.body.invoiceId), orgId)).lean();
-      if (originalInvoice && (originalInvoice as any).salesperson) {
-        req.body.salesperson = (originalInvoice as any).salesperson;
-      }
-    }
-
-    const requestedStatus = req.body.status || 'Open';
-    let finalStatus = requestedStatus;
-    let finalApprovalStatus = 'Approved';
-
-    if (requestedStatus === 'Draft') {
-      finalStatus = 'Draft';
-      finalApprovalStatus = 'Draft';
-    } else {
-      const evalResult = await ApprovalWorkflowService.evaluateApprovalNeed(
-        orgId,
-        'credit_notes',
-        Number(req.body.total || 0),
-        user,
-        userRole
-      );
-
-      if (evalResult.requiresApproval) {
-        finalStatus = 'Draft';
-        finalApprovalStatus = 'Pending';
-      } else {
-        finalStatus = 'Open';
-        finalApprovalStatus = 'Approved';
-      }
-    }
-    
-    const creditNote = await CreditNote.create({
-      ...req.body,
-      creditNoteNumber,
-      status: finalStatus,
-      approvalStatus: finalApprovalStatus,
-      companyId: orgId,
-      orgId,
-      createdBy: userId
-    });
-    
-    if (finalApprovalStatus === 'Pending') {
-      await ApprovalWorkflowService.submitForApproval({
-        orgId,
-        module: 'credit_notes',
-        documentId: creditNote._id.toString(),
-        documentNumber: creditNoteNumber,
-        amount: Number(req.body.total || 0),
-        customerOrVendorName: req.body.customerName || 'Customer',
-        requestedBy: userId || 'system',
-        requestedByName: user?.displayName || user?.name || user?.email,
-        creatorRoleId: roleId
-      });
-    } else if (finalStatus !== 'Draft') {
-      const payload = {
-        creditNoteId: creditNote._id.toString(),
-        companyId: orgId,
-        customerId: creditNote.customer?.toString(),
-        subTotal: creditNote.subTotal || 0,
-        taxTotal: (creditNote as any).taxTotal || 0,
-        total: creditNote.total || 0,
-        creditNoteNumber: creditNote.creditNoteNumber
-      };
-      await PostingEngine.handleEvent('CREDIT_NOTE_APPROVED', payload);
-    }
-
-    const populated = await CreditNote.findById(creditNote._id).populate('customer').populate('items.item');
-    res.status(201).json({ success: true, data: populated });
-  } catch (error) {
-    next(error);
-  }
+    const { orgId } = await customerCreditAccess(req, 'create');
+    const context = await ApprovalWorkflowService.resolveUserContext(req);
+    const credit = await saveCustomerCredit(orgId, undefined, req.body || {}, { ...context, userId: String(context.userId || '') });
+    res.status(201).json({ success: true, data: await credit.populate(['customer', 'items.item']) });
+  } catch (error) { next(error); }
 };
 
 export const getCreditNotes = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const orgId = (req as any).org?._id?.toString() || requestContext.getStore()?.orgId;
-    const filter = orgId ? { $or: [{ companyId: orgId }, { orgId }] } : {};
+    const { orgId } = await customerCreditAccess(req, 'view');
+    if (!orgId) return res.status(401).json({ success: false, message: 'Organization context is required' });
+    const filter = buildTenantFilter(orgId);
     const creditNotes = await CreditNote.find(filter)
       .populate('customer')
       .populate('items.item')
       .sort({ createdAt: -1 });
-    res.status(200).json({ success: true, data: creditNotes });
+    res.status(200).json({ success: true, data: creditNotes.map(credit => ({ ...credit.toObject(), remainingCredits: credit.status === 'Void' ? 0 : customerCreditAvailable(credit) / 100 })) });
   } catch (error) {
     next(error);
   }
@@ -121,7 +33,8 @@ export const getCreditNotes = async (req: Request, res: Response, next: NextFunc
 
 export const getCreditNoteById = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const orgId = (req as any).org?._id?.toString() || requestContext.getStore()?.orgId;
+    const { orgId } = await customerCreditAccess(req, 'view');
+    if (!orgId) return res.status(401).json({ success: false, message: 'Organization context is required' });
     const filter: any = { _id: req.params.id };
     if (orgId) {
       filter.$or = [{ companyId: orgId }, { orgId }];
@@ -133,7 +46,12 @@ export const getCreditNoteById = async (req: Request, res: Response, next: NextF
     if (!creditNote) {
       return res.status(404).json({ success: false, message: 'Credit Note not found' });
     }
-    res.status(200).json({ success: true, data: creditNote });
+    const actor = await getWorkspaceActor(req, orgId);
+    const app = /\/api\/v1\/(books|inventory|billing)\b/.exec(req.baseUrl)?.[1] || 'books';
+    const permissions = actor?.permissions[app];
+    const can = (action: string) => Boolean(actor?.isAdmin || permissions?.sales?.credit_notes?.[action] || permissions?.invoicing?.credit_notes?.[action]);
+    res.status(200).json({ success: true, data: { ...creditNote.toObject(), remainingCredits: creditNote.status === 'Void' ? 0 : customerCreditAvailable(creditNote) / 100,
+      capabilities: { settle: can('edit'), reverse: can('delete'), edit: can('edit') } } });
   } catch (error) {
     next(error);
   }
@@ -141,24 +59,20 @@ export const getCreditNoteById = async (req: Request, res: Response, next: NextF
 
 export const updateCreditNote = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const creditNote = await CreditNote.findOneAndUpdate({ _id: req.params.id, companyId: (req as any).org?._id || requestContext.getStore()?.orgId || { $exists: true } }, req.body, {
-      new: true,
-      runValidators: true
-    }).populate('customer').populate('items.item');
-
-    if (!creditNote) {
-      return res.status(404).json({ success: false, message: 'Credit Note not found' });
-    }
-
-    res.status(200).json({ success: true, data: creditNote });
-  } catch (error) {
-    next(error);
-  }
+    const { orgId } = await customerCreditAccess(req, 'edit');
+    const context = await ApprovalWorkflowService.resolveUserContext(req);
+    const credit = await saveCustomerCredit(orgId, String(req.params.id), req.body || {}, { ...context, userId: String(context.userId || '') });
+    res.json({ success: true, data: await credit.populate(['customer', 'items.item']) });
+  } catch (error) { next(error); }
 };
 
 export const deleteCreditNote = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const creditNote = await CreditNote.findOneAndDelete({ _id: req.params.id, companyId: (req as any).org?._id || requestContext.getStore()?.orgId || { $exists: true } });
+    const { orgId } = await customerCreditAccess(req, 'delete');
+    if (!orgId) return res.status(401).json({ success: false, message: 'Organization context is required' });
+    const existing = await CreditNote.findOne(scopedIdFilter(String(req.params.id), orgId));
+    if (existing && (existing.status !== 'Draft' || existing.approvalStatus === 'Pending')) return res.status(409).json({ success: false, message: 'Keep posted or pending credits in accounting history' });
+    const creditNote = await CreditNote.findOneAndDelete({ ...scopedIdFilter(String(req.params.id), orgId), status: 'Draft', approvalStatus: { $ne: 'Pending' } });
     if (!creditNote) {
       return res.status(404).json({ success: false, message: 'Credit Note not found' });
     }

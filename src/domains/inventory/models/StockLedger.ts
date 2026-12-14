@@ -26,8 +26,12 @@ export interface IStockLedger extends Document {
   totalValuation: number;
 
   // Commercial / Operational Traceability
-  referenceDocType: 'PURCHASE_ORDER' | 'PURCHASE_RECEIVE' | 'PUTAWAY' | 'SALES_ORDER' | 'PACKAGE' | 'SHIPMENT' | 'ADJUSTMENT' | 'MOVE_ORDER' | 'SALES_RETURN';
+  referenceDocType: 'PURCHASE_ORDER' | 'PURCHASE_RECEIVE' | 'PUTAWAY' | 'SALES_ORDER' | 'PACKAGE' | 'SHIPMENT' | 'ADJUSTMENT' | 'MOVE_ORDER' | 'SALES_RETURN' | 'SUPPLIER_RETURN' | 'TRANSFER_ORDER' | 'TRANSFER_RECEIPT' | 'PICK' | 'WORK_ORDER' | 'WORK_ORDER_CAPITALIZATION';
   referenceDocNumber: string;
+  purchaseReceiveId?: string;
+  purchaseReceiveLineId?: string;
+  warehouseId?: string;
+  putawayId?: string;
   batchNumber?: string;
   serialNumbers?: string[];
 
@@ -44,6 +48,7 @@ export interface IStockLedger extends Document {
 
 const StockLedgerSchema: Schema = new Schema(
   {
+    costMovementId: { type: Schema.Types.ObjectId, ref: 'InventoryCostMovement' },
     companyId: { type: String, index: true },
     orgId: { type: String, index: true },
     itemId: { type: Schema.Types.Mixed, required: true, index: true },
@@ -64,10 +69,14 @@ const StockLedgerSchema: Schema = new Schema(
     totalValuation: { type: Number, default: 0 },
     referenceDocType: {
       type: String,
-      enum: ['PURCHASE_ORDER', 'PURCHASE_RECEIVE', 'PUTAWAY', 'SALES_ORDER', 'PACKAGE', 'SHIPMENT', 'ADJUSTMENT', 'MOVE_ORDER', 'SALES_RETURN'],
+      enum: ['PURCHASE_ORDER', 'PURCHASE_RECEIVE', 'PUTAWAY', 'SALES_ORDER', 'PACKAGE', 'SHIPMENT', 'ADJUSTMENT', 'MOVE_ORDER', 'SALES_RETURN', 'SUPPLIER_RETURN', 'TRANSFER_ORDER', 'TRANSFER_RECEIPT', 'PICK', 'WORK_ORDER', 'WORK_ORDER_CAPITALIZATION'],
       required: true
     },
     referenceDocNumber: { type: String, required: true, index: true },
+    purchaseReceiveId: String,
+    purchaseReceiveLineId: String,
+    warehouseId: String,
+    putawayId: String,
     batchNumber: { type: String, default: '' },
     serialNumbers: [{ type: String }],
     actor: {

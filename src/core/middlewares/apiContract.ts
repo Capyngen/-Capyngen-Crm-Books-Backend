@@ -6,7 +6,10 @@ export const apiContract = (req: Request, res: Response, next: NextFunction) => 
   const { page, limit, skip } = getPagination(req.query as Record<string, unknown>);
 
   res.json = ((body: any) => {
-    const isSuccess = body?.success !== false;
+    // Mongoose documents may retain a transaction session. Normalize them before
+    // destructuring the payload, otherwise internal state leaks into the envelope.
+    if (body && typeof body.toJSON === 'function') body = body.toJSON();
+    const isSuccess = res.statusCode < 400 && body?.success !== false;
     const message = body?.message || (isSuccess ? 'Request successful' : 'Request failed');
     let data = body?.data;
     let meta = body?.meta;
@@ -20,7 +23,7 @@ export const apiContract = (req: Request, res: Response, next: NextFunction) => 
       data = null;
     }
 
-    if (Array.isArray(data)) {
+    if (Array.isArray(data) && !Number.isInteger(meta?.totalCount)) {
       const totalCount = data.length;
       data = data.slice(skip, skip + limit);
       meta = { ...meta, ...paginationMeta(page, limit, totalCount) };

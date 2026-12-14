@@ -28,6 +28,8 @@ export interface ICustomField {
 export interface IVendor extends Document {
   // Enterprise Vendor Features
   onboardingStatus?: 'Draft' | 'KYC Pending' | 'UnderReview' | 'Approved' | 'Rejected';
+  onboardingHistory?: Array<{ from: string; to: string; actorId: string; notes: string; date: Date }>;
+  ratingVersion?: number;
   rating?: {
     score: number;
     reviewCount: number;
@@ -126,28 +128,34 @@ const VendorSchema = new Schema({
   contactPersons: { type: [ContactPersonSchema], default: [] },
   pan: { type: String },
   gstin: { type: String },
-  taxTreatment: { type: String, default: 'Registered Business - Regular' },
+  taxTreatment: { type: String, default: '' },
   msmeNumber: { type: String },
   creditLimit: { type: Number, default: 0 },
-  leadTimeDays: { type: Number, default: 7 },
+  leadTimeDays: { type: Number },
   onboardingStatus: {
     type: String,
     enum: ['Draft', 'KYC Pending', 'UnderReview', 'Approved', 'Rejected'],
     default: 'Draft'
   },
+  masterRevision: { type: Number, default: 0 },
+  deletedAt: { type: Date },
+  archivedBy: { type: String },
+  onboardingHistory: [{ from: String, to: String, actorId: String, notes: String, date: Date }],
+  ratingVersion: { type: Number, default: 0 },
+  legacyRating: { type: Schema.Types.Mixed },
   portalAccessStatus: {
     type: String,
     enum: ['Not Invited', 'Invited', 'Active', 'Revoked'],
     default: 'Not Invited'
   },
   rating: {
-    score: { type: Number, default: 4.5 },
-    reviewCount: { type: Number, default: 1 },
-    deliveryScore: { type: Number, default: 4.5 },
-    qualityScore: { type: Number, default: 4.5 },
-    priceScore: { type: Number, default: 4.5 },
-    onTimeDeliveryRate: { type: Number, default: 95 },
-    leadTimeDays: { type: Number, default: 7 }
+    score: { type: Number, default: 0 },
+    reviewCount: { type: Number, default: 0 },
+    deliveryScore: { type: Number },
+    qualityScore: { type: Number },
+    priceScore: { type: Number },
+    onTimeDeliveryRate: { type: Number },
+    leadTimeDays: { type: Number }
   },
   currency: { type: String, default: 'INR' },
   accountsPayable: { type: String },

@@ -8,6 +8,7 @@ export interface ILandedCostCharge {
 }
 
 export interface ILandedCostItem {
+  costLayerId?: mongoose.Types.ObjectId;
   item: mongoose.Types.ObjectId;
   itemName?: string;
   quantity: number;
@@ -19,6 +20,11 @@ export interface ILandedCostItem {
 }
 
 export interface ILandedCost extends Document {
+  currency?: string;
+  requestId?: string;
+  clearingAccountId?: mongoose.Types.ObjectId;
+  postingId?: mongoose.Types.ObjectId;
+  reversal?: { date: Date; reason: string; actorId: string; postingId?: mongoose.Types.ObjectId };
   companyId?: string;
   orgId?: string;
   landedCostNumber: string;
@@ -50,6 +56,8 @@ const LandedCostChargeSchema = new Schema({
 }, { _id: false });
 
 const LandedCostItemSchema = new Schema({
+  costLayerId: { type: Schema.Types.ObjectId, ref: 'InventoryCostLayer' },
+  inventoryMinor: Number, consumedMinor: Number, remainingValueBefore: Number, layerRevisionAfter: Number,
   item: { type: Schema.Types.ObjectId, ref: 'Product', required: true },
   itemName: { type: String, default: '' },
   quantity: { type: Number, required: true },
@@ -61,6 +69,15 @@ const LandedCostItemSchema = new Schema({
 }, { _id: false });
 
 const LandedCostSchema: Schema = new Schema({
+  sourceMode: { type: String, enum: ['Bill', 'Operational'], default: 'Bill' },
+  chargeSourceId: { type: Schema.Types.ObjectId, ref: 'InventoryChargeSource' },
+  accountingStatus: { type: String, enum: ['Pending', 'Posted'], default: 'Pending' },
+  inventoryAccountingMinor: Number, expenseAccountingMinor: Number,
+  accountingAdoption: { date: Date, actorId: String, reason: String, signature: String, version: String, targets: [Schema.Types.Mixed] },
+  currency: String, requestId: String, createdBy: String,
+  clearingAccountId: { type: Schema.Types.ObjectId, ref: 'ChartOfAccount' },
+  postingId: { type: Schema.Types.ObjectId, ref: 'LedgerEntry' },
+  reversal: { date: Date, reason: String, actorId: String, postingId: { type: Schema.Types.ObjectId, ref: 'LedgerEntry' } },
   companyId: { type: String, index: true },
   orgId: { type: String, index: true },
   landedCostNumber: { type: String, required: true },
@@ -80,5 +97,6 @@ const LandedCostSchema: Schema = new Schema({
 
 LandedCostSchema.index({ companyId: 1, landedCostNumber: 1 });
 LandedCostSchema.index({ orgId: 1, landedCostNumber: 1 });
+LandedCostSchema.index({ orgId: 1, requestId: 1 }, { unique: true, partialFilterExpression: { requestId: { $type: 'string' } } });
 
 export default mongoose.models.BooksLandedCost || mongoose.model<ILandedCost>('BooksLandedCost', LandedCostSchema);

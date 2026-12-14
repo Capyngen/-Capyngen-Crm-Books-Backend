@@ -1,5 +1,6 @@
 import express from 'express';
 import {
+  reverseCurrencyAdjustment,
   getCurrencyAdjustments,
   getCurrencyAdjustmentById,
   createCurrencyAdjustment,
@@ -14,6 +15,7 @@ router.get('/open-balances', getOpenForeignBalances);
 router.get('/', getCurrencyAdjustments);
 router.get('/:id', getCurrencyAdjustmentById);
 router.post('/', createCurrencyAdjustment);
+router.post('/:id/reverse', reverseCurrencyAdjustment);
 router.put('/:id', updateCurrencyAdjustment);
 router.delete('/:id', deleteCurrencyAdjustment);
 

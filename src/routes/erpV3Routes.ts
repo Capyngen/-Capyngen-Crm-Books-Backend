@@ -4,6 +4,8 @@ import { EnterpriseV3MasterService } from '../core/services/EnterpriseV3MasterSe
 import { PlanQuotaService } from '../core/services/PlanQuotaService';
 import { NotificationService } from '../core/services/NotificationService';
 import { resolveStrictOrgId } from '../core/utils/tenantFilter';
+import { requireProduct } from '../core/middlewares/entitlements';
+import { requirePermission } from '../domains/core/middlewares/permissionMiddleware';
 
 const router = Router();
 
@@ -31,13 +33,20 @@ router.get('/config', async (req: Request, res: Response) => {
 });
 
 // 2. Update Dynamic ERP Configuration
-router.put('/config', async (req: Request, res: Response) => {
+router.put('/config', requirePermission('settings', 'preferences', 'edit'), async (req: Request, res: Response) => {
   try {
     const orgId = getOrgId(req);
+    const configurableFields = ['controlProfile', 'tolerances', 'tieredApprovalThresholds', 'statusRegistries', 'taxTable'];
+    const values = Object.fromEntries(configurableFields
+      .filter(field => Object.hasOwn(req.body ?? {}, field))
+      .map(field => [field, req.body[field]]));
+    if (Object.keys(values).length === 0) {
+      return res.status(400).json({ success: false, message: 'Provide an ERP configuration field to update.' });
+    }
     const updated = await ERPConfig.findOneAndUpdate(
       { orgId },
-      { $set: req.body },
-      { new: true, upsert: true }
+      { $set: values },
+      { new: true, upsert: true, runValidators: true }
     );
     res.json({ success: true, data: updated });
   } catch (error: any) {
@@ -46,7 +55,7 @@ router.put('/config', async (req: Request, res: Response) => {
 });
 
 // 3. Query Live 3D ATP
-router.get('/atp/:itemId', async (req: Request, res: Response) => {
+router.get('/atp/:itemId', requireProduct('inventory'), async (req: Request, res: Response) => {
   try {
     const orgId = getOrgId(req);
     const itemId = String(req.params.itemId || '');
@@ -59,13 +68,13 @@ router.get('/atp/:itemId', async (req: Request, res: Response) => {
 });
 
 // 4. Flow 1: Inbound Receipt (P2P)
-router.post('/inbound/receipt', async (req: Request, res: Response) => {
+router.post('/inbound/receipt', requireProduct('inventory'), async (req: Request, res: Response) => {
   try {
     const orgId = getOrgId(req);
     const userId = getActorId(req);
     const result = await EnterpriseV3MasterService.executeInboundReceipt({
-      orgId,
       ...req.body,
+      orgId,
       actor: { userId, role: (req as any).user?.role || 'Warehouse Operator' }
     });
     res.json({ success: true, data: result });
@@ -75,13 +84,13 @@ router.post('/inbound/receipt', async (req: Request, res: Response) => {
 });
 
 // 5. Flow 2: Outbound Fulfillment (O2C)
-router.post('/outbound/fulfill', async (req: Request, res: Response) => {
+router.post('/outbound/fulfill', requireProduct('inventory'), async (req: Request, res: Response) => {
   try {
     const orgId = getOrgId(req);
     const userId = getActorId(req);
     const result = await EnterpriseV3MasterService.executeOutboundFulfillment({
-      orgId,
       ...req.body,
+      orgId,
       actor: { userId, role: (req as any).user?.role || 'Dispatch Supervisor' }
     });
     res.json({ success: true, data: result });
@@ -91,12 +100,12 @@ router.post('/outbound/fulfill', async (req: Request, res: Response) => {
 });
 
 // 6. Flow 3: Ind AS 115 Hybrid Bundle Allocation
-router.post('/subscriptions/ssp-allocate', async (req: Request, res: Response) => {
+router.post('/subscriptions/ssp-allocate', requireProduct('billing'), async (req: Request, res: Response) => {
   try {
     const orgId = getOrgId(req);
     const result = await EnterpriseV3MasterService.executeIndAS115SSPAllocation({
+      ...req.body,
       orgId,
-      ...req.body
     });
     res.json({ success: true, data: result });
   } catch (error: any) {
@@ -105,13 +114,13 @@ router.post('/subscriptions/ssp-allocate', async (req: Request, res: Response) =
 });
 
 // 7. Flow 5: Cycle Count, ADJ_HOLD & Dual-Witness Scrap
-router.post('/audits/cycle-count-scrap', async (req: Request, res: Response) => {
+router.post('/audits/cycle-count-scrap', requireProduct('inventory'), async (req: Request, res: Response) => {
   try {
     const orgId = getOrgId(req);
     const userId = getActorId(req);
     const result = await EnterpriseV3MasterService.executeCycleCountAndScrap({
-      orgId,
       ...req.body,
+      orgId,
       actor: { userId, role: (req as any).user?.role || 'Stock Auditor' }
     });
     res.json({ success: true, data: result });
@@ -121,13 +130,13 @@ router.post('/audits/cycle-count-scrap', async (req: Request, res: Response) => 
 });
 
 // 8. Flow 6: Returns & RMA
-router.post('/returns/rma', async (req: Request, res: Response) => {
+router.post('/returns/rma', requireProduct('inventory'), async (req: Request, res: Response) => {
   try {
     const orgId = getOrgId(req);
     const userId = getActorId(req);
     const result = await EnterpriseV3MasterService.executeReturnsAndRTO({
-      orgId,
       ...req.body,
+      orgId,
       actor: { userId, role: (req as any).user?.role || 'RMA Specialist' }
     });
     res.json({ success: true, data: result });
@@ -137,13 +146,13 @@ router.post('/returns/rma', async (req: Request, res: Response) => {
 });
 
 // 9. Flow 10: Finance Operations
-router.post('/finance/operation', async (req: Request, res: Response) => {
+router.post('/finance/operation', requireProduct('accounts'), async (req: Request, res: Response) => {
   try {
     const orgId = getOrgId(req);
     const userId = getActorId(req);
     const result = await EnterpriseV3MasterService.executeFinanceOperations({
-      orgId,
       ...req.body,
+      orgId,
       actor: { userId, role: (req as any).user?.role || 'Finance Executive' }
     });
     res.json({ success: true, data: result });
@@ -153,13 +162,13 @@ router.post('/finance/operation', async (req: Request, res: Response) => {
 });
 
 // 10. Flow 11: Ground Exceptions
-router.post('/ground/exception', async (req: Request, res: Response) => {
+router.post('/ground/exception', requireProduct('inventory'), async (req: Request, res: Response) => {
   try {
     const orgId = getOrgId(req);
     const userId = getActorId(req);
     const result = await EnterpriseV3MasterService.executeFlow11GroundExceptions({
-      orgId,
       ...req.body,
+      orgId,
       actor: { userId, role: (req as any).user?.role || 'Ground Operator' }
     });
     res.json({ success: true, data: result });

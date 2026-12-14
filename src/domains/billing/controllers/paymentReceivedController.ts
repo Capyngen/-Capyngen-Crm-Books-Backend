@@ -1,115 +1,65 @@
-import { requestContext } from '../../../context';
-import { Request, Response, NextFunction } from 'express';
+import type { Request, Response, NextFunction } from 'express';
+import mongoose from 'mongoose';
 import PaymentReceived from '../models/PaymentReceived';
-import Invoice from '../models/Invoice';
-import { PostingEngine } from '../../books/services/PostingEngine';
-import { ApprovalWorkflowService } from '../../../core/services/ApprovalWorkflowService';
-import { buildTenantFilter } from '../../../core/utils/tenantFilter';
-import { WebhookDispatcherService } from '../services/WebhookDispatcherService';
+import { getWorkspaceActor } from '../../../core/services/workspaceActor';
+import { buildTenantFilter, resolveStrictOrgId } from '../../../core/utils/tenantFilter';
+import { CurrencyService } from '../../books/services/currencyService';
+import { TransactionLockError } from '../../books/services/transactionLockService';
+import { manualReceiptDepositOptions, manualReceiptError, recordManualReceipt, reverseManualReceipt, updateManualReceiptMetadata } from '../services/ManualCustomerReceiptService';
+
+function receiptContext(req: Request) {
+  const orgId = resolveStrictOrgId(req);
+  const user = (req as any).user;
+  if (!orgId || !user?._id) throw manualReceiptError('Authenticated workspace is required', 401);
+  return { orgId, actor: String(user._id) };
+}
+
+async function paymentCapabilities(req: Request, orgId: string) {
+  const actor = await getWorkspaceActor(req, orgId);
+  const app = /\/api\/v1\/(books|inventory|billing)\b/.exec(req.baseUrl)?.[1] || 'books';
+  const permissions = actor?.permissions[app];
+  const scopes = [permissions?.sales?.payments_received, permissions?.payments?.payments_received,
+    permissions?.fulfillment?.payments_received];
+  const can = (action: string) => Boolean(actor?.isAdmin || scopes.some(scope => scope?.[action] === true));
+  return { view: can('view'), create: can('create'), edit: can('edit'), reverse: can('approve') || can('delete') };
+}
+
+function receiptId(req: Request) {
+  const id = String(req.params.id);
+  if (!mongoose.isValidObjectId(id)) throw manualReceiptError('Payment receipt not found', 404);
+  return id;
+}
+
+function reportReceiptError(error: unknown, next: NextFunction) {
+  next(error instanceof TransactionLockError ? Object.assign(error, { statusCode: 409 }) : error);
+}
 
 export const createPaymentReceived = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const { orgId, user, userId } = await ApprovalWorkflowService.resolveUserContext(req);
+    const { orgId, actor } = receiptContext(req);
+    if (!(await paymentCapabilities(req, orgId)).create) throw manualReceiptError('Payment create permission is required', 403);
+    const { payment, newRecord } = await recordManualReceipt(orgId, actor, req.body || {});
+    const populated = await payment.populate(['customer', 'invoices.invoice']);
+    if (newRecord) try {
+      const { eventBus, EVENTS } = await import('../../../core/events/eventBus');
+      await eventBus.emitAsync(EVENTS.PAYMENT_RECEIVED_CREATED, { payment: populated, companyId: orgId });
+    } catch {}
+    res.status(201).json({ success: true, data: populated });
+  } catch (error) { reportReceiptError(error, next); }
+};
 
-    let paymentNumber = req.body.paymentNumber;
-    if (!paymentNumber) {
-      const count = await PaymentReceived.countDocuments({ $or: [{ orgId }, { companyId: orgId }] });
-      paymentNumber = `PR-${String(count + 1).padStart(5, '0')}`;
-    }
-
-    const customer = req.body.customer || req.body.customerId;
-    const invoices = (req.body.invoices || []).map((inv: any) => ({
-      invoice: inv.invoice || inv.invoiceId,
-      amountApplied: Number(inv.amountApplied ?? inv.amount ?? 0)
-    }));
-
-    const totalAmount = Number(req.body.amount || 0);
-    const totalApplied = invoices.reduce((s: number, it: any) => s + Number(it.amountApplied || 0), 0);
-    const amountUsed = Math.min(totalAmount, totalApplied);
-    const unusedAmount = Math.max(0, Math.round((totalAmount - amountUsed) * 100) / 100);
-    const computedStatus: 'Unused' | 'Partially Used' | 'Closed' =
-      amountUsed <= 0 ? 'Unused' : unusedAmount === 0 ? 'Closed' : 'Partially Used';
-
-    const payment = await PaymentReceived.create({
-      ...req.body,
-      customer,
-      invoices,
-      amountUsed,
-      unusedAmount,
-      amountInExcess: unusedAmount,
-      status: computedStatus,
-      paymentNumber,
-      companyId: orgId,
-      orgId,
-      createdBy: userId
-    });
-
-    // 1. General Ledger Double-Entry Posting
-    try {
-      await PostingEngine.handleEvent('PAYMENT_RECEIVED', {
-        paymentId: payment._id.toString(),
-        companyId: orgId,
-        customerId: payment.customer?.toString(),
-        amount: payment.amount,
-        paymentMode: payment.paymentMode,
-        depositToAccountId: payment.depositTo
-      });
-    } catch (glErr) {
-      console.error('Failed to post payment received to GL:', glErr);
-    }
-
-    // 2. Realize Invoice Balances & Status transitions (scoped by org)
-    if (payment.invoices && Array.isArray(payment.invoices)) {
-      const tenantScope = buildTenantFilter(orgId);
-      for (const invEntry of payment.invoices) {
-        const invId = (invEntry as any).invoice || (invEntry as any).invoiceId;
-        const amountPaid = Number((invEntry as any).amountApplied || (invEntry as any).amount || 0);
-        if (invId && amountPaid > 0) {
-          const inv = await Invoice.findOne({ _id: invId, ...tenantScope });
-          if (inv) {
-            const currentBal = inv.balanceDue ?? inv.total;
-            const newBal = Math.max(0, currentBal - amountPaid);
-            inv.balanceDue = newBal;
-            (inv as any).amountPaid = Number((inv as any).amountPaid || 0) + amountPaid;
-            if (newBal === 0) {
-              inv.status = 'Paid';
-            } else {
-              inv.status = 'PartiallyPaid';
-            }
-            await inv.save();
-
-            if (newBal === 0) {
-              WebhookDispatcherService.dispatchBillingEvent(orgId, 'invoice.paid', {
-                crmClientId: (inv as any).crmClientId,
-                crmDealId: (inv as any).crmDealId,
-                customerId: inv.customer?.toString(),
-                invoiceNumber: inv.invoiceNumber,
-                number: inv.invoiceNumber,
-                total: inv.total,
-                amount: amountPaid,
-                currency: (inv as any).currency || 'INR',
-                status: 'Paid'
-              }, { domain: 'billing', entityId: inv._id.toString() }).catch(() => {});
-            }
-          }
-        }
-      }
-    }
-
-    const populated = await PaymentReceived.findById(payment._id).populate('customer').populate('invoices.invoice');
-
-    try {
-      await import('../../../core/events/eventBus').then(m => m.eventBus.emitAsync(m.EVENTS.PAYMENT_RECEIVED_CREATED, { payment: populated, companyId: orgId }));
-    } catch (e) {}
-
-    res.status(201).json({ success: true, data: populated || payment });
-  } catch (error) {
-    next(error);
-  }
+export const getPaymentDepositAccounts = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { orgId } = receiptContext(req);
+    if (!(await paymentCapabilities(req, orgId)).create) throw manualReceiptError('Payment create permission is required', 403);
+    res.json({ success: true, data: { accounts: await manualReceiptDepositOptions(orgId), baseCurrency: await CurrencyService.getBaseCurrency(orgId) } });
+  } catch (error) { reportReceiptError(error, next); }
 };
 
 export const getPaymentsReceived = async (req: Request, res: Response, next: NextFunction) => {
   try {
+    const { orgId } = receiptContext(req);
+    if (!(await paymentCapabilities(req, orgId)).view) throw manualReceiptError('Payment view permission is required', 403);
     const tenantFilter = buildTenantFilter(req);
     const payments = await PaymentReceived.find(tenantFilter)
       .populate('customer')
@@ -123,6 +73,9 @@ export const getPaymentsReceived = async (req: Request, res: Response, next: Nex
 
 export const getPaymentReceivedById = async (req: Request, res: Response, next: NextFunction) => {
   try {
+    const { orgId } = receiptContext(req);
+    const capabilities = await paymentCapabilities(req, orgId);
+    if (!capabilities.view) throw manualReceiptError('Payment view permission is required', 403);
     const tenantFilter = buildTenantFilter(req);
     const filter: any = { _id: req.params.id, ...tenantFilter };
     const payment = await PaymentReceived.findOne(filter)
@@ -132,7 +85,7 @@ export const getPaymentReceivedById = async (req: Request, res: Response, next: 
     if (!payment) {
       return res.status(404).json({ success: false, message: 'Payment Receipt not found' });
     }
-    res.status(200).json({ success: true, data: payment });
+    res.status(200).json({ success: true, data: { ...payment.toObject(), capabilities } });
   } catch (error) {
     next(error);
   }
@@ -140,54 +93,38 @@ export const getPaymentReceivedById = async (req: Request, res: Response, next: 
 
 export const updatePaymentReceived = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const tenantFilter = buildTenantFilter(req);
-    const filter: any = { _id: req.params.id, ...tenantFilter };
-    const payment = await PaymentReceived.findOneAndUpdate(filter, req.body, {
-      new: true,
-      runValidators: true
-    }).populate('customer').populate('invoices.invoice');
-
-    if (!payment) {
-      return res.status(404).json({ success: false, message: 'Payment Receipt not found' });
-    }
-
-    res.status(200).json({ success: true, data: payment });
-  } catch (error) {
-    next(error);
-  }
+    const { orgId } = receiptContext(req);
+    if (!(await paymentCapabilities(req, orgId)).edit) throw manualReceiptError('Payment edit permission is required', 403);
+    const payment = await updateManualReceiptMetadata(orgId, receiptId(req), req.body || {});
+    res.json({ success: true, data: await payment.populate(['customer', 'invoices.invoice']) });
+  } catch (error) { reportReceiptError(error, next); }
 };
 
-export const deletePaymentReceived = async (req: Request, res: Response, next: NextFunction) => {
+export const deletePaymentReceived = async (_req: Request, _res: Response, next: NextFunction) => {
+  next(manualReceiptError('Reverse the posted receipt to restore its invoice balance and ledger entries'));
+};
+
+export const reversePaymentReceived = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const tenantFilter = buildTenantFilter(req);
-    const filter: any = { _id: req.params.id, ...tenantFilter };
-    const payment = await PaymentReceived.findOneAndDelete(filter);
-    if (!payment) {
-      return res.status(404).json({ success: false, message: 'Payment Receipt not found' });
-    }
-    res.status(200).json({ success: true, data: {} });
-  } catch (error) {
-    next(error);
-  }
+    const { orgId, actor } = receiptContext(req);
+    if (!(await paymentCapabilities(req, orgId)).reverse) throw manualReceiptError('Payment reversal permission is required', 403);
+    const payment = await reverseManualReceipt(orgId, receiptId(req), actor, req.body?.reason);
+    res.json({ success: true, data: payment });
+  } catch (error) { reportReceiptError(error, next); }
 };
 
 import { PaymentAllocationService } from '../services/PaymentAllocationService';
 
-export const autoAllocateCreditNote = async (req: Request, res: Response) => {
+export const autoAllocateCreditNote = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const result = await PaymentAllocationService.autoAllocateCreditNote(req.params.creditNoteId as string);
+    const { orgId } = receiptContext(req);
+    const { customerCreditAccess } = await import('./customerCreditActions');
+    await customerCreditAccess(req, 'edit');
+    const result = await PaymentAllocationService.autoAllocateCreditNote(orgId, String(req.params.creditNoteId));
     res.status(200).json({ success: true, data: result });
-  } catch (e: any) {
-    res.status(400).json({ success: false, message: e.message });
-  }
+  } catch (error) { reportReceiptError(error, next); }
 };
 
-export const processGatewayPayment = async (req: Request, res: Response) => {
-  try {
-    const { customerId, amount, paymentMode, referenceNumber } = req.body;
-    const payment = await PaymentAllocationService.processGatewayPayment(customerId, amount, paymentMode, referenceNumber);
-    res.status(201).json({ success: true, data: payment });
-  } catch (e: any) {
-    res.status(400).json({ success: false, message: e.message });
-  }
+export const processGatewayPayment = async (_req: Request, res: Response) => {
+  res.status(410).json({ success: false, message: 'Online gateway collection is unavailable. Record the manual bank or cash receipt.' });
 };

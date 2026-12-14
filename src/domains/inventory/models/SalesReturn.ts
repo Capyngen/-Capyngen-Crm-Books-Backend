@@ -8,6 +8,8 @@ export interface ISalesReturnItem {
   rate?: number;
   condition?: 'Restockable (Good)' | 'Damaged / Scrap' | 'Warranty Repair';
   restockBin?: string;
+  serialNumbers?: string[];
+  batchNo?: string;
 }
 
 export interface ISalesReturn extends Document {
@@ -23,13 +25,14 @@ export interface ISalesReturn extends Document {
   items: ISalesReturnItem[];
   reason?: string;
   condition: 'Restockable (Good)' | 'Damaged / Scrap' | 'Warranty Repair';
-  status: 'RMA Requested' | 'RMA Approved' | 'Received & Restocked' | 'Credit Note Issued' | 'Rejected';
+  status: 'RMA Requested' | 'RMA Approved' | 'Received & Restocked' | 'Received & Held' | 'Credit Note Issued' | 'Rejected';
   returnDate: Date;
   creditNoteId?: mongoose.Types.ObjectId | string;
   creditNoteNumber?: string;
   notes?: string;
   receivedBy?: string;
   receivedAt?: Date;
+  serialCustody?: boolean;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -55,6 +58,8 @@ const SalesReturnSchema: Schema = new Schema({
       enum: ['Restockable (Good)', 'Damaged / Scrap', 'Warranty Repair'], 
       default: 'Restockable (Good)' 
     },
+    serialNumbers: [String],
+    batchNo: String,
     restockBin: { type: String, default: 'BIN-RESTOCK-01' }
   }],
   reason: { type: String, default: 'Customer Return' },
@@ -65,7 +70,7 @@ const SalesReturnSchema: Schema = new Schema({
   },
   status: { 
     type: String, 
-    enum: ['RMA Requested', 'RMA Approved', 'Received & Restocked', 'Credit Note Issued', 'Rejected'], 
+    enum: ['RMA Requested', 'RMA Approved', 'Received & Restocked', 'Received & Held', 'Credit Note Issued', 'Rejected'],
     default: 'RMA Approved' 
   },
   returnDate: { type: Date, default: Date.now },
@@ -73,7 +78,8 @@ const SalesReturnSchema: Schema = new Schema({
   creditNoteNumber: { type: String, default: '' },
   notes: { type: String, default: '' },
   receivedBy: { type: String, default: '' },
-  receivedAt: { type: Date }
+  receivedAt: { type: Date },
+  serialCustody: Boolean
 }, { timestamps: true, strict: false });
 
 SalesReturnSchema.index({ orgId: 1, rmaNumber: 1 });

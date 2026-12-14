@@ -1,3 +1,8 @@
+import AuditLog from '../../books/models/AuditLog';
+import { getPagination, paginationMeta } from '../../../core/http/apiResponse';
+import { customerDocumentBalances } from '../services/CustomerBalances';
+import { getCustomerReceivableStatement } from '../services/CustomerStatementService';
+import { customerAccess } from '../services/CustomerWorkspaceAccess';
 import { requestContext } from '../../../context';
 import { LedgerService } from '../../books/services/ledgerService';
 import { PostingEngine } from '../../books/services/PostingEngine';
@@ -13,20 +18,18 @@ import RecurringInvoice from '../models/RecurringInvoice';
 
 export const createCustomer = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const orgId = (req as any).org?._id || requestContext.getStore()?.orgId;
-    const payload = {
-      ...req.body, name: req.body.name || req.body.displayName || req.body.companyName || 'Unnamed Customer',
-      companyId: orgId || req.body.companyId,
-      orgId: orgId || req.body.orgId,
-      createdBy: (req as any).user?._id
-    };
-    
-    const customer = await Customer.create(payload);
-    
-    if (customer.openingBalance && customer.openingBalance > 0 && orgId) {
-      const payloadEvent = { customerId: customer._id.toString(), companyId: String(orgId), openingBalance: customer.openingBalance };
-      await PostingEngine.handleEvent('CUSTOMER_OPENING_BALANCE', payloadEvent);
-    }
+    const { orgId, actor } = await customerAccess(req, 'create');
+    const name = String(req.body.name || req.body.displayName || req.body.companyName || '').trim();
+    if (!name) return res.status(400).json({ success: false, message: 'Customer name is required' });
+    if (Number(req.body.openingBalance || 0) !== 0) return res.status(409).json({ success: false, message: 'Use opening balance reconciliation to record an opening position' });
+    const fields = ['displayName', 'customerType', 'firstName', 'lastName', 'companyName', 'email', 'phone', 'website',
+      'currency', 'paymentTerms', 'billingAddress', 'shippingAddress', 'contactPersons', 'remarks', 'status', 'creditLimit',
+      'taxId', 'gstin', 'legalName', 'industry', 'primaryContact', 'billingInfo', 'tags', 'salutation', 'mobile', 'pan', 'customFields'];
+    const payload = Object.fromEntries(fields.filter(field => Object.hasOwn(req.body, field)).map(field => [field, req.body[field]]));
+    if (payload.creditLimit !== undefined && (typeof payload.creditLimit !== 'number' || !Number.isFinite(payload.creditLimit) || payload.creditLimit < 0))
+      return res.status(400).json({ success: false, message: 'Credit limit must be a nonnegative number' });
+    const product = /\/api\/v1\/(books|billing|inventory)\b/.exec(req.baseUrl)?.[1] || 'books';
+    const customer = await Customer.create({ ...payload, name, companyId: orgId, orgId, createdBy: actor.id, source: product });
 
     res.status(201).json({ success: true, data: customer });
   } catch (error) {
@@ -34,68 +37,41 @@ export const createCustomer = async (req: Request, res: Response, next: NextFunc
   }
 };
 
-import { buildTenantFilter } from '../../../core/utils/tenantFilter';
+import { buildTenantFilter, resolveStrictOrgId } from '../../../core/utils/tenantFilter';
 
 export const getCustomers = async (req: Request, res: Response, next: NextFunction) => {
   try {
+    const { capabilities } = await customerAccess(req, 'view');
     const tenantFilter = buildTenantFilter(req);
-
-    const [customers, openInvoices, payments, creditNotes] = await Promise.all([
-      Customer.find(tenantFilter).sort({ createdAt: -1 }).lean(),
-      Invoice.find({
-        ...tenantFilter,
-        status: { $nin: ['Draft', 'Void', 'Paid'] }
-      }).select('customer balanceDue total').lean(),
-      PaymentReceived.find(tenantFilter).select('customer amount amountUsed unusedAmount invoices').lean(),
-      CreditNote.find({ ...tenantFilter, status: { $nin: ['Draft', 'Void', 'Closed'] } }).select('customer remainingCredits total').lean()
+    const { page, limit, skip } = getPagination(req.query as Record<string, unknown>);
+    const [customers, total] = await Promise.all([
+      Customer.find(tenantFilter).sort({ createdAt: -1, _id: -1 }).skip(skip).limit(limit).lean(),
+      Customer.countDocuments(tenantFilter)
     ]);
+    const ids = customers.map(customer => customer._id);
+    const [invoices, payments, credits] = capabilities.statement ? await Promise.all([
+      Invoice.find({ ...tenantFilter, customer: { $in: ids }, status: { $nin: ['Draft', 'Void', 'Paid'] } }).select('customer currency balanceDue').lean(),
+      PaymentReceived.find({ ...tenantFilter, customer: { $in: ids }, status: { $ne: 'Void' } }).select('customer currency unusedAmount').lean(),
+      CreditNote.find({ ...tenantFilter, customer: { $in: ids }, status: { $nin: ['Draft', 'Void', 'Closed'] } }).select('customer currency remainingCredits').lean()
+    ]) : [[], [], []];
+    const balances = customerDocumentBalances(invoices as any[], [
+      ...credits, ...payments.map(payment => ({ customer: payment.customer, currency: payment.currency, remainingCredits: payment.unusedAmount }))
+    ] as any[]);
+    const enriched = customers.map((customer: any) => ({ ...customer, capabilities,
+      ...(capabilities.statement ? balances(String(customer._id), customer.currency) : {
+        receivables: null, outstandingReceivable: null, unusedCredits: null, availableCredit: null, openingBalance: null,
+        balancesByCurrency: [], financialSummaryRestricted: true
+      })
+    }));
 
-    const receivableMap = new Map<string, number>();
-    for (const inv of openInvoices as any[]) {
-      const cId = String(inv.customer || '');
-      if (!cId) continue;
-      const due = Number(inv.balanceDue ?? inv.total ?? 0);
-      if (due > 0) receivableMap.set(cId, (receivableMap.get(cId) || 0) + due);
-    }
-
-    const creditMap = new Map<string, number>();
-    for (const p of payments as any[]) {
-      const cId = String(p.customer || '');
-      if (!cId) continue;
-      const used = p.amountUsed !== undefined
-        ? Number(p.amountUsed)
-        : (p.invoices || []).reduce((s: number, li: any) => s + Number(li.amountApplied || 0), 0);
-      const unused = Math.max(0, Number(p.amount || 0) - used);
-      if (unused > 0) creditMap.set(cId, (creditMap.get(cId) || 0) + unused);
-    }
-    for (const cn of creditNotes as any[]) {
-      const cId = String(cn.customer || '');
-      if (!cId) continue;
-      const rem = Number(cn.remainingCredits ?? cn.total ?? 0);
-      if (rem > 0) creditMap.set(cId, (creditMap.get(cId) || 0) + rem);
-    }
-
-    const enriched = customers.map((c: any) => {
-      const cId = String(c._id);
-      const opening = Number(c.openingBalance || 0);
-      const outstanding = (receivableMap.get(cId) || 0) + opening;
-      const unusedCredits = creditMap.get(cId) || 0;
-      return {
-        ...c,
-        outstandingReceivable: outstanding,
-        receivables: outstanding,
-        unusedCredits
-      };
-    });
-
-    res.status(200).json({ success: true, count: enriched.length, data: enriched });
+    res.status(200).json({ success: true, data: enriched, meta: paginationMeta(page, limit, total) });
   } catch (error) {
     next(error);
   }
 };
 
-export const findCustomerById = async (customerId: string, extraFilter: any = {}) => {
-  let customer: any = await Customer.findOne({ _id: customerId, ...extraFilter }).lean().catch(() => null);
+export const findCustomerById = async (customerId: string, extraFilter: any = buildTenantFilter()) => {
+  let customer: any = mongoose.isValidObjectId(customerId) ? await Customer.findOne({ _id: customerId, ...extraFilter }).lean() : null;
   if (!customer && mongoose.isValidObjectId(customerId)) {
     const objId = new mongoose.Types.ObjectId(customerId);
     customer = (await mongoose.connection.collection('customers').findOne({ _id: objId, ...extraFilter })) ||
@@ -116,29 +92,20 @@ export const getCustomerById = async (req: Request, res: Response, next: NextFun
       return res.status(404).json({ success: false, message: 'Customer not found' });
     }
 
-    const cid = String(customer._id);
-    const [openInvoices, payments, creditNotes] = await Promise.all([
-      Invoice.find({ ...tenantFilter, customer: customer._id, status: { $nin: ['Draft', 'Void', 'Paid'] } }).select('balanceDue total').lean(),
-      PaymentReceived.find({ ...tenantFilter, customer: customer._id }).select('amount amountUsed invoices').lean(),
-      CreditNote.find({ ...tenantFilter, customer: customer._id, status: { $nin: ['Draft', 'Void', 'Closed'] } }).select('remainingCredits total').lean()
-    ]);
-
-    const invoiceDue = openInvoices.reduce((s: number, i: any) => s + Math.max(0, Number(i.balanceDue ?? i.total ?? 0)), 0);
-    const unusedPayments = payments.reduce((s: number, p: any) => {
-      const used = p.amountUsed !== undefined
-        ? Number(p.amountUsed)
-        : (p.invoices || []).reduce((acc: number, li: any) => acc + Number(li.amountApplied || 0), 0);
-      return s + Math.max(0, Number(p.amount || 0) - used);
-    }, 0);
-    const openCredits = creditNotes.reduce((s: number, cn: any) => s + Math.max(0, Number(cn.remainingCredits ?? cn.total ?? 0)), 0);
-
-    const outstanding = invoiceDue + Number(customer.openingBalance || 0);
-    const enriched = {
-      ...customer,
-      id: cid,
-      outstandingReceivable: outstanding,
-      receivables: outstanding,
-      unusedCredits: unusedPayments + openCredits
+    const { capabilities } = await customerAccess(req, 'view');
+    const [invoices, payments, credits] = capabilities.statement ? await Promise.all([
+      Invoice.find({ ...tenantFilter, customer: customer._id, status: { $nin: ['Draft', 'Void', 'Paid'] } }).select('customer currency balanceDue').lean(),
+      PaymentReceived.find({ ...tenantFilter, customer: customer._id, status: { $ne: 'Void' } }).select('customer currency unusedAmount').lean(),
+      CreditNote.find({ ...tenantFilter, customer: customer._id, status: { $nin: ['Draft', 'Void', 'Closed'] } }).select('customer currency remainingCredits').lean()
+    ]) : [[], [], []];
+    const balances = customerDocumentBalances(invoices as any[], [
+      ...credits, ...payments.map(payment => ({ customer: payment.customer, currency: payment.currency, remainingCredits: payment.unusedAmount }))
+    ] as any[]);
+    const enriched = { ...customer, id: String(customer._id), capabilities,
+      ...(capabilities.statement ? balances(String(customer._id), customer.currency) : {
+        receivables: null, outstandingReceivable: null, unusedCredits: null, availableCredit: null, openingBalance: null,
+        balancesByCurrency: [], financialSummaryRestricted: true
+      })
     };
 
     res.status(200).json({ success: true, data: enriched });
@@ -154,7 +121,22 @@ export const updateCustomer = async (req: Request, res: Response, next: NextFunc
       ? { _id: req.params.id, ...tenantFilter }
       : { _id: req.params.id };
 
-    if (!req.body.name && req.body.displayName) req.body.name = req.body.displayName; const customer = await Customer.findOneAndUpdate(filter, req.body, { new: true, runValidators: true });
+    const immutable = ['_id', 'orgId', 'companyId', 'tenantId', 'crmClientId', 'createdBy', 'currency'];
+    const current = await Customer.findOne(filter);
+    if (!current) return res.status(404).json({ success: false, message: 'Customer not found' });
+    for (const field of immutable) {
+      if (req.body[field] !== undefined && JSON.stringify(req.body[field]) !== JSON.stringify(current.get(field))) {
+        return res.status(409).json({ success: false, message: 'Use the dedicated workflow to change customer identity or accounting balances' });
+      }
+    }
+    if (Number(req.body.openingBalance || 0) !== 0) return res.status(409).json({ success: false, message: 'Use opening balance reconciliation to change an opening position' });
+    const editable = ['name', 'displayName', 'customerType', 'firstName', 'lastName', 'companyName', 'email', 'phone', 'website',
+      'paymentTerms', 'billingAddress', 'shippingAddress', 'contactPersons', 'remarks', 'status', 'creditLimit', 'taxId', 'gstin',
+      'legalName', 'industry', 'primaryContact', 'billingInfo', 'tags', 'salutation', 'mobile', 'pan', 'customFields'];
+    const updates = Object.fromEntries(editable.filter(field => Object.hasOwn(req.body, field)).map(field => [field, req.body[field]]));
+    if (updates.creditLimit !== undefined && (typeof updates.creditLimit !== 'number' || !Number.isFinite(updates.creditLimit) || updates.creditLimit < 0))
+      return res.status(400).json({ success: false, message: 'Credit limit must be a nonnegative number' });
+    if (!updates.name && updates.displayName) updates.name = updates.displayName; const customer = await Customer.findOneAndUpdate(filter, { $set: updates }, { returnDocument: 'after', runValidators: true });
 
     if (!customer) {
       return res.status(404).json({ success: false, message: 'Customer not found' });
@@ -167,16 +149,21 @@ export const updateCustomer = async (req: Request, res: Response, next: NextFunc
 
 export const deleteCustomer = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const tenantFilter = buildTenantFilter(req);
-    const filter = Object.keys(tenantFilter).length > 0 
-      ? { _id: req.params.id, ...tenantFilter }
-      : { _id: req.params.id };
-
-    const customer = await Customer.findOneAndDelete(filter);
-    
-    if (!customer) {
-      return res.status(404).json({ success: false, message: 'Customer not found' });
-    }
+    const { orgId, actor } = await customerAccess(req, 'delete');
+    const filter = { _id: req.params.id, ...buildTenantFilter(req) };
+    await mongoose.connection.transaction(async session => {
+      const customer = await Customer.findOne(filter).session(session);
+      if (!customer) throw Object.assign(new Error('Customer not found'), { statusCode: 404 });
+      if (customer.source === 'crm' || customer.crmClientId)
+        throw Object.assign(new Error('This shared CRM customer is managed by its source application. ERP cannot delete its master record'), { statusCode: 409 });
+      const relation = { $and: [buildTenantFilter(orgId), { $or: [{ customer: customer._id }, { customerId: String(customer._id) }] }] };
+      const linked = await Promise.all([Invoice, Quote, SalesOrder, PaymentReceived, CreditNote, RecurringInvoice].map(model =>
+        (model as mongoose.Model<any>).exists(relation).session(session)));
+      if (linked.some(Boolean)) throw Object.assign(new Error('Customers with transaction history cannot be deleted. Set the customer inactive to retain its documents'), { statusCode: 409 });
+      await AuditLog.create([{ orgId, userId: actor.id, module: 'Customer', action: 'Delete', recordId: customer._id,
+        oldValues: customer.toObject(), reason: 'Delete unreferenced ERP customer' }], { session });
+      await Customer.deleteOne(filter, { session });
+    });
     res.status(200).json({ success: true, data: {} });
   } catch (error) {
     next(error);
@@ -185,10 +172,12 @@ export const deleteCustomer = async (req: Request, res: Response, next: NextFunc
 
 export const getCustomerTransactions = async (req: Request, res: Response, next: NextFunction) => {
   try {
+    const { related } = await customerAccess(req, 'view');
     const orgId = (req as any).org?._id || requestContext.getStore()?.orgId;
     const customerId = String(req.params.id || "");
 
-    const customerFilter = {
+    if (!await findCustomerById(customerId, buildTenantFilter(req))) return res.status(404).json({ success: false, message: 'Customer not found' });
+    const customerFilter = { $and: [buildTenantFilter(req), {
       $or: [
         { customer: customerId },
         ...(mongoose.isValidObjectId(customerId) ? [{ customer: new mongoose.Types.ObjectId(customerId) }] : []),
@@ -197,15 +186,15 @@ export const getCustomerTransactions = async (req: Request, res: Response, next:
         { customerId: customerId },
         ...(mongoose.isValidObjectId(customerId) ? [{ customerId: new mongoose.Types.ObjectId(customerId) }] : [])
       ]
-    };
+    }] };
 
     const [invoices, quotes, salesOrders, paymentsReceived, creditNotes, subscriptions] = await Promise.all([
-      Invoice.find(customerFilter).sort({ invoiceDate: -1, createdAt: -1 }).lean(),
-      Quote.find(customerFilter).sort({ quoteDate: -1, createdAt: -1 }).lean(),
-      SalesOrder.find(customerFilter).sort({ salesOrderDate: -1, createdAt: -1 }).lean(),
-      PaymentReceived.find(customerFilter).sort({ paymentDate: -1, createdAt: -1 }).lean(),
-      CreditNote.find(customerFilter).sort({ creditNoteDate: -1, createdAt: -1 }).lean(),
-      RecurringInvoice.find(customerFilter).sort({ createdAt: -1 }).lean().catch(() => [])
+      related.invoices ? Invoice.find(customerFilter).sort({ invoiceDate: -1, createdAt: -1 }).lean() : Promise.resolve([]),
+      related.quotes ? Quote.find(customerFilter).sort({ quoteDate: -1, createdAt: -1 }).lean() : Promise.resolve([]),
+      related.salesOrders ? SalesOrder.find(customerFilter).sort({ salesOrderDate: -1, createdAt: -1 }).lean() : Promise.resolve([]),
+      related.paymentsReceived ? PaymentReceived.find(customerFilter).sort({ paymentDate: -1, createdAt: -1 }).lean() : Promise.resolve([]),
+      related.creditNotes ? CreditNote.find(customerFilter).sort({ creditNoteDate: -1, createdAt: -1 }).lean() : Promise.resolve([]),
+      related.subscriptions ? RecurringInvoice.find(customerFilter).sort({ createdAt: -1 }).lean() : Promise.resolve([])
     ]);
 
     res.status(200).json({
@@ -214,9 +203,9 @@ export const getCustomerTransactions = async (req: Request, res: Response, next:
         invoices,
         quotes,
         salesOrders,
-        paymentsReceived,
+        paymentsReceived, payments: paymentsReceived,
         creditNotes,
-        subscriptions
+        subscriptions, restrictedSections: Object.entries(related).filter(([, allowed]) => !allowed).map(([key]) => key)
       }
     });
   } catch (error) {
@@ -226,126 +215,22 @@ export const getCustomerTransactions = async (req: Request, res: Response, next:
 
 export const getCustomerStatement = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const customerId = String(req.params.id || "");
-    const customer = await findCustomerById(customerId);
-    if (!customer) {
-      return res.status(404).json({ success: false, message: 'Customer not found' });
-    }
-
-    const { startDate, endDate } = req.query;
-    const start = startDate ? new Date(startDate as string) : new Date(0);
-    const end = endDate ? new Date(endDate as string) : new Date();
-
-    const customerFilter = {
-      $or: [
-        { customer: customerId },
-        ...(mongoose.isValidObjectId(customerId) ? [{ customer: new mongoose.Types.ObjectId(customerId) }] : []),
-        { 'customer._id': customerId },
-        ...(mongoose.isValidObjectId(customerId) ? [{ 'customer._id': new mongoose.Types.ObjectId(customerId) }] : []),
-        { customerId: customerId },
-        ...(mongoose.isValidObjectId(customerId) ? [{ customerId: new mongoose.Types.ObjectId(customerId) }] : [])
-      ]
-    };
-
-    const [invoices, payments, creditNotes] = await Promise.all([
-      Invoice.find({ ...customerFilter, invoiceDate: { $gte: start, $lte: end }, status: { $ne: 'Draft' } }).lean(),
-      PaymentReceived.find({ ...customerFilter, paymentDate: { $gte: start, $lte: end } }).lean(),
-      CreditNote.find({ ...customerFilter, creditNoteDate: { $gte: start, $lte: end }, status: { $ne: 'Draft' } }).lean()
-    ]);
-
-    const openingBalance = Number(customer.openingBalance || 0);
-    const statementLines: any[] = [];
-
-    // Invoices are Debits (increase customer balance)
-    invoices.forEach(inv => {
-      statementLines.push({
-        date: inv.invoiceDate || (inv as any).createdAt,
-        type: 'Invoice',
-        reference: inv.invoiceNumber,
-        details: `Invoice #${inv.invoiceNumber}`,
-        debit: Number(inv.total || 0),
-        credit: 0
-      });
-    });
-
-    // Payments are Credits (decrease customer balance)
-    payments.forEach(pmt => {
-      statementLines.push({
-        date: pmt.paymentDate || (pmt as any).createdAt,
-        type: 'Payment',
-        reference: pmt.paymentNumber,
-        details: `Payment Received #${pmt.paymentNumber} (${pmt.paymentMode || 'Cash'})`,
-        debit: 0,
-        credit: Number(pmt.amount || 0)
-      });
-    });
-
-    // Credit notes are Credits (decrease customer balance)
-    creditNotes.forEach(cn => {
-      statementLines.push({
-        date: cn.creditNoteDate || (cn as any).createdAt,
-        type: 'Credit Note',
-        reference: cn.creditNoteNumber,
-        details: `Credit Note #${cn.creditNoteNumber}`,
-        debit: 0,
-        credit: Number(cn.total || 0)
-      });
-    });
-
-    // Sort chronologically
-    statementLines.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
-
-    let runningBalance = openingBalance;
-    let totalDebit = 0;
-    let totalCredit = 0;
-
-    const transactions = statementLines.map(line => {
-      runningBalance = runningBalance + line.debit - line.credit;
-      totalDebit += line.debit;
-      totalCredit += line.credit;
-      return {
-        ...line,
-        balance: Math.round(runningBalance * 100) / 100
-      };
-    });
-
-    res.status(200).json({
-      success: true,
-      data: {
-        customer: {
-          id: customer._id,
-          name: customer.displayName || customer.name,
-          companyName: customer.companyName,
-          email: customer.email,
-          phone: customer.phone,
-          currency: customer.currency || 'USD',
-          billingAddress: customer.billingAddress
-        },
-        period: {
-          startDate: start,
-          endDate: end
-        },
-        openingBalance,
-        totalDebit: Math.round(totalDebit * 100) / 100,
-        totalCredit: Math.round(totalCredit * 100) / 100,
-        closingBalance: Math.round(runningBalance * 100) / 100,
-        transactions
-      }
-    });
-  } catch (error) {
-    next(error);
-  }
+    const { orgId } = await customerAccess(req, 'statement');
+    const statement = await getCustomerReceivableStatement(orgId, String(req.params.id || ''), req.query);
+    res.status(200).json({ success: true, data: statement });
+  } catch (error) { next(error); }
 };
 
 export const getCustomerActivity = async (req: Request, res: Response, next: NextFunction) => {
   try {
+    const { related } = await customerAccess(req, 'view');
     const customerId = String(req.params.id || "");
-    const customer = await findCustomerById(customerId);
+    const customer = await findCustomerById(customerId, buildTenantFilter(req));
     if (!customer) {
       return res.status(404).json({ success: false, message: 'Customer not found' });
     }
 
-    const customerFilter = {
+    const customerFilter = { $and: [buildTenantFilter(req), {
       $or: [
         { customer: customerId },
         ...(mongoose.isValidObjectId(customerId) ? [{ customer: new mongoose.Types.ObjectId(customerId) }] : []),
@@ -354,14 +239,14 @@ export const getCustomerActivity = async (req: Request, res: Response, next: Nex
         { customerId: customerId },
         ...(mongoose.isValidObjectId(customerId) ? [{ customerId: new mongoose.Types.ObjectId(customerId) }] : [])
       ]
-    };
+    }] };
 
     const [invoices, quotes, salesOrders, payments, creditNotes] = await Promise.all([
-      Invoice.find(customerFilter).sort({ createdAt: -1, invoiceDate: -1 }).limit(20).lean(),
-      Quote.find(customerFilter).sort({ createdAt: -1, quoteDate: -1 }).limit(10).lean(),
-      SalesOrder.find(customerFilter).sort({ createdAt: -1, salesOrderDate: -1 }).limit(10).lean(),
-      PaymentReceived.find(customerFilter).sort({ createdAt: -1, paymentDate: -1 }).limit(20).lean(),
-      CreditNote.find(customerFilter).sort({ createdAt: -1, creditNoteDate: -1 }).limit(10).lean()
+      related.invoices ? Invoice.find(customerFilter).sort({ createdAt: -1, invoiceDate: -1 }).limit(20).lean() : Promise.resolve([]),
+      related.quotes ? Quote.find(customerFilter).sort({ createdAt: -1, quoteDate: -1 }).limit(10).lean() : Promise.resolve([]),
+      related.salesOrders ? SalesOrder.find(customerFilter).sort({ createdAt: -1, salesOrderDate: -1 }).limit(10).lean() : Promise.resolve([]),
+      related.paymentsReceived ? PaymentReceived.find(customerFilter).sort({ createdAt: -1, paymentDate: -1 }).limit(20).lean() : Promise.resolve([]),
+      related.creditNotes ? CreditNote.find(customerFilter).sort({ createdAt: -1, creditNoteDate: -1 }).limit(10).lean() : Promise.resolve([])
     ]);
 
     const activityList: any[] = [];
@@ -481,8 +366,11 @@ export const getCustomerActivity = async (req: Request, res: Response, next: Nex
 
 export const getCustomerSubscriptions = async (req: Request, res: Response, next: NextFunction) => {
   try {
+    const { related } = await customerAccess(req, 'view');
+    if (!related.subscriptions) return res.status(403).json({ success: false, message: 'Related customer document permission is required' });
     const customerId = String(req.params.id || "");
-    const customerFilter = {
+    if (!await findCustomerById(customerId, buildTenantFilter(req))) return res.status(404).json({ success: false, message: 'Customer not found' });
+    const customerFilter = { $and: [buildTenantFilter(req), {
       $or: [
         { customer: customerId },
         ...(mongoose.isValidObjectId(customerId) ? [{ customer: new mongoose.Types.ObjectId(customerId) }] : []),
@@ -491,7 +379,7 @@ export const getCustomerSubscriptions = async (req: Request, res: Response, next
         { customerId: customerId },
         ...(mongoose.isValidObjectId(customerId) ? [{ customerId: new mongoose.Types.ObjectId(customerId) }] : [])
       ]
-    };
+    }] };
 
     const subs = await RecurringInvoice.find(customerFilter).sort({ createdAt: -1 }).lean();
     res.status(200).json({ success: true, count: subs.length, data: subs });
@@ -500,8 +388,11 @@ export const getCustomerSubscriptions = async (req: Request, res: Response, next
 
 export const getCustomerInvoices = async (req: Request, res: Response, next: NextFunction) => {
   try {
+    const { related } = await customerAccess(req, 'view');
+    if (!related.invoices) return res.status(403).json({ success: false, message: 'Related customer document permission is required' });
     const customerId = String(req.params.id || "");
-    const customerFilter = {
+    if (!await findCustomerById(customerId, buildTenantFilter(req))) return res.status(404).json({ success: false, message: 'Customer not found' });
+    const customerFilter = { $and: [buildTenantFilter(req), {
       $or: [
         { customer: customerId },
         ...(mongoose.isValidObjectId(customerId) ? [{ customer: new mongoose.Types.ObjectId(customerId) }] : []),
@@ -510,7 +401,7 @@ export const getCustomerInvoices = async (req: Request, res: Response, next: Nex
         { customerId: customerId },
         ...(mongoose.isValidObjectId(customerId) ? [{ customerId: new mongoose.Types.ObjectId(customerId) }] : [])
       ]
-    };
+    }] };
     const invoices = await Invoice.find(customerFilter).sort({ invoiceDate: -1, createdAt: -1 }).lean();
     res.status(200).json({ success: true, count: invoices.length, data: invoices });
   } catch (error) { next(error); }
@@ -518,8 +409,11 @@ export const getCustomerInvoices = async (req: Request, res: Response, next: Nex
 
 export const getCustomerQuotes = async (req: Request, res: Response, next: NextFunction) => {
   try {
+    const { related } = await customerAccess(req, 'view');
+    if (!related.quotes) return res.status(403).json({ success: false, message: 'Related customer document permission is required' });
     const customerId = String(req.params.id || "");
-    const customerFilter = {
+    if (!await findCustomerById(customerId, buildTenantFilter(req))) return res.status(404).json({ success: false, message: 'Customer not found' });
+    const customerFilter = { $and: [buildTenantFilter(req), {
       $or: [
         { customer: customerId },
         ...(mongoose.isValidObjectId(customerId) ? [{ customer: new mongoose.Types.ObjectId(customerId) }] : []),
@@ -528,7 +422,7 @@ export const getCustomerQuotes = async (req: Request, res: Response, next: NextF
         { customerId: customerId },
         ...(mongoose.isValidObjectId(customerId) ? [{ customerId: new mongoose.Types.ObjectId(customerId) }] : [])
       ]
-    };
+    }] };
     const quotes = await Quote.find(customerFilter).sort({ quoteDate: -1, createdAt: -1 }).lean();
     res.status(200).json({ success: true, count: quotes.length, data: quotes });
   } catch (error) { next(error); }
@@ -536,8 +430,11 @@ export const getCustomerQuotes = async (req: Request, res: Response, next: NextF
 
 export const getCustomerSalesOrders = async (req: Request, res: Response, next: NextFunction) => {
   try {
+    const { related } = await customerAccess(req, 'view');
+    if (!related.salesOrders) return res.status(403).json({ success: false, message: 'Related customer document permission is required' });
     const customerId = String(req.params.id || "");
-    const customerFilter = {
+    if (!await findCustomerById(customerId, buildTenantFilter(req))) return res.status(404).json({ success: false, message: 'Customer not found' });
+    const customerFilter = { $and: [buildTenantFilter(req), {
       $or: [
         { customer: customerId },
         ...(mongoose.isValidObjectId(customerId) ? [{ customer: new mongoose.Types.ObjectId(customerId) }] : []),
@@ -546,7 +443,7 @@ export const getCustomerSalesOrders = async (req: Request, res: Response, next: 
         { customerId: customerId },
         ...(mongoose.isValidObjectId(customerId) ? [{ customerId: new mongoose.Types.ObjectId(customerId) }] : [])
       ]
-    };
+    }] };
     const orders = await SalesOrder.find(customerFilter).sort({ salesOrderDate: -1, createdAt: -1 }).lean();
     res.status(200).json({ success: true, count: orders.length, data: orders });
   } catch (error) { next(error); }
@@ -554,8 +451,11 @@ export const getCustomerSalesOrders = async (req: Request, res: Response, next: 
 
 export const getCustomerPayments = async (req: Request, res: Response, next: NextFunction) => {
   try {
+    const { related } = await customerAccess(req, 'view');
+    if (!related.paymentsReceived) return res.status(403).json({ success: false, message: 'Related customer document permission is required' });
     const customerId = String(req.params.id || "");
-    const customerFilter = {
+    if (!await findCustomerById(customerId, buildTenantFilter(req))) return res.status(404).json({ success: false, message: 'Customer not found' });
+    const customerFilter = { $and: [buildTenantFilter(req), {
       $or: [
         { customer: customerId },
         ...(mongoose.isValidObjectId(customerId) ? [{ customer: new mongoose.Types.ObjectId(customerId) }] : []),
@@ -564,7 +464,7 @@ export const getCustomerPayments = async (req: Request, res: Response, next: Nex
         { customerId: customerId },
         ...(mongoose.isValidObjectId(customerId) ? [{ customerId: new mongoose.Types.ObjectId(customerId) }] : [])
       ]
-    };
+    }] };
     const payments = await PaymentReceived.find(customerFilter).sort({ paymentDate: -1, createdAt: -1 }).lean();
     res.status(200).json({ success: true, count: payments.length, data: payments });
   } catch (error) { next(error); }
@@ -572,8 +472,11 @@ export const getCustomerPayments = async (req: Request, res: Response, next: Nex
 
 export const getCustomerCreditNotes = async (req: Request, res: Response, next: NextFunction) => {
   try {
+    const { related } = await customerAccess(req, 'view');
+    if (!related.creditNotes) return res.status(403).json({ success: false, message: 'Related customer document permission is required' });
     const customerId = String(req.params.id || "");
-    const customerFilter = {
+    if (!await findCustomerById(customerId, buildTenantFilter(req))) return res.status(404).json({ success: false, message: 'Customer not found' });
+    const customerFilter = { $and: [buildTenantFilter(req), {
       $or: [
         { customer: customerId },
         ...(mongoose.isValidObjectId(customerId) ? [{ customer: new mongoose.Types.ObjectId(customerId) }] : []),
@@ -582,7 +485,7 @@ export const getCustomerCreditNotes = async (req: Request, res: Response, next: 
         { customerId: customerId },
         ...(mongoose.isValidObjectId(customerId) ? [{ customerId: new mongoose.Types.ObjectId(customerId) }] : [])
       ]
-    };
+    }] };
     const notes = await CreditNote.find(customerFilter).sort({ creditNoteDate: -1, createdAt: -1 }).lean();
     res.status(200).json({ success: true, count: notes.length, data: notes });
   } catch (error) { next(error); }

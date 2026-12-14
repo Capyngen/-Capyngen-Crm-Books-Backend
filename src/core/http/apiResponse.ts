@@ -4,13 +4,13 @@ export const DEFAULT_PAGE = 1;
 export const DEFAULT_LIMIT = 25;
 export const MAX_LIMIT = 100;
 
-export const getPagination = (query: Record<string, unknown>) => {
+export const getPagination = (query: Record<string, unknown>, defaultLimit = DEFAULT_LIMIT) => {
   const parsedPage = Number(query.page);
   const parsedLimit = Number(query.limit);
   const page = Number.isInteger(parsedPage) && parsedPage > 0 ? parsedPage : DEFAULT_PAGE;
   const limit = Number.isInteger(parsedLimit) && parsedLimit > 0
     ? Math.min(parsedLimit, MAX_LIMIT)
-    : DEFAULT_LIMIT;
+    : defaultLimit;
 
   return { page, limit, skip: (page - 1) * limit };
 };

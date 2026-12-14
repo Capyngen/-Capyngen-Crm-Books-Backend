@@ -1,3 +1,4 @@
+import { sourceTaxPlugin } from '../../books/services/SourceTaxPlugin';
 import mongoose, { Document, Schema } from 'mongoose';
 import './Customer';
 import '../../inventory/models/Item';
@@ -8,6 +9,9 @@ export interface IInvoiceItem {
   quantity: number;
   rate: number;
   amount: number;
+  taxRate?: number;
+  taxAmount?: number;
+  discountAmount?: number;
 }
 
 export interface IInvoice extends Document {
@@ -36,6 +40,11 @@ export interface IInvoice extends Document {
   referenceNumber?: string;
   orderNumber?: string;
   salesOrderId?: mongoose.Types.ObjectId;
+  shipmentId?: mongoose.Types.ObjectId;
+  recurringProfileId?: mongoose.Types.ObjectId;
+  billingPeriodStart?: Date;
+  billingPeriodEnd?: Date;
+  currencyRevision?: number;
   accountsReceivable?: string;
   items: IInvoiceItem[];
   subTotal: number;
@@ -72,7 +81,10 @@ const InvoiceItemSchema = new Schema<IInvoiceItem>({
   description: { type: String },
   quantity: { type: Number, required: true, default: 1 },
   rate: { type: Number, required: true, default: 0 },
-  amount: { type: Number, required: true, default: 0 }
+  amount: { type: Number, required: true, default: 0 },
+  taxRate: { type: Number, min: 0, max: 100 },
+  taxAmount: { type: Number, min: 0 },
+  discountAmount: { type: Number, min: 0 }
 });
 
 const InvoiceSchema = new Schema<IInvoice>({
@@ -81,7 +93,7 @@ const InvoiceSchema = new Schema<IInvoice>({
   projectId: { type: Schema.Types.ObjectId, ref: 'BooksProject' },
   reportingTagIds: [{ type: Schema.Types.ObjectId, ref: 'ReportingTag' }],
   currency: { type: String },
-  exchangeRate: { type: Number, min: [0, 'Amount cannot be negative'], max: 100000000000000, set: (v: number) => Math.round(v * 100) / 100 },
+  exchangeRate: { type: Number, validate: { validator: (value: number) => Number.isFinite(value) && value > 0, message: 'Retain the actual positive exchange rate without currency-amount rounding' } },
   baseTotal: { type: Number, min: [0, 'Amount cannot be negative'], max: 100000000000000, set: (v: number) => Math.round(v * 100) / 100 },
   orgId: { type: Schema.Types.Mixed, index: true },
   companyId: { type: Schema.Types.Mixed, index: true },
@@ -114,6 +126,11 @@ const InvoiceSchema = new Schema<IInvoice>({
   referenceNumber: { type: String },
   orderNumber: { type: String },
   salesOrderId: { type: Schema.Types.ObjectId, ref: 'SalesOrder' },
+  shipmentId: { type: Schema.Types.ObjectId, ref: 'Shipment' },
+  recurringProfileId: { type: Schema.Types.ObjectId, ref: 'RecurringInvoice' },
+  billingPeriodStart: Date,
+  billingPeriodEnd: Date,
+  currencyRevision: { type: Number, select: false },
   accountsReceivable: { type: String, default: 'Accounts Receivable' },
   items: [InvoiceItemSchema],
   subTotal: { type: Number, min: [0, 'Amount cannot be negative'], max: 100000000000000, set: (v: number) => Math.round(v * 100) / 100, required: true, default: 0 },
@@ -144,7 +161,14 @@ const InvoiceSchema = new Schema<IInvoice>({
   consolidatedFrom: [{ type: Schema.Types.ObjectId, ref: 'Invoice' }]
 }, { timestamps: true, optimisticConcurrency: true });
 
+InvoiceSchema.plugin(sourceTaxPlugin, { kind: 'Invoice' });
+
 InvoiceSchema.index({ orgId: 1, invoiceNumber: 1 }, { unique: true });
+InvoiceSchema.index({ orgId: 1, salesOrderId: 1 });
+InvoiceSchema.index({ orgId: 1, shipmentId: 1 });
+InvoiceSchema.index({ orgId: 1, recurringProfileId: 1, billingPeriodStart: 1 }, {
+  unique: true, partialFilterExpression: { recurringProfileId: { $type: 'objectId' }, billingPeriodStart: { $type: 'date' } }
+});
 
 InvoiceSchema.pre('save', async function() {
   if (this.isNew && (this as any).customer) {

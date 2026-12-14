@@ -1,12 +1,12 @@
 import { Request, Response, NextFunction } from 'express';
 import TransferOrder from '../models/TransferOrder';
-import Item from '../models/Item';
-import StockLedger from '../models/StockLedger';
-import { PostingEngine } from '../../books/services/PostingEngine';
-import { requestContext } from '../../../context';
+import mongoose from 'mongoose';
+import { workspaceHasProduct } from '../../../core/middlewares/entitlements';
+import { receiptError } from '../services/receiptError';
+import { dispatchWarehouseTransfer, receiveWarehouseTransfer, reportTransferShortage } from '../services/WarehouseTransferService';
 import { ApprovalWorkflowService } from '../../../core/services/ApprovalWorkflowService';
 
-import { buildTenantFilter } from '../../../core/utils/tenantFilter';
+import { buildTenantFilter, resolveStrictOrgId } from '../../../core/utils/tenantFilter';
 
 export const getTransferOrders = async (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -37,45 +37,21 @@ export const createTransferOrder = async (req: Request, res: Response, next: Nex
   try {
     const { orgId, user, userId, userRole, roleId } = await ApprovalWorkflowService.resolveUserContext(req);
 
-    let transferNumber = req.body.transferNumber;
-    if (!transferNumber) {
-      const count = await TransferOrder.countDocuments({ $or: [{ orgId }, { companyId: orgId }] });
-      transferNumber = `TO-${String(count + 1).padStart(5, '0')}`;
+    if (!resolveStrictOrgId(req) || orgId !== resolveStrictOrgId(req)) throw receiptError('Organization context is required', 401);
+    const { fromWarehouse, toWarehouse, date, items, carrier, trackingNumber, shippingNotes } = req.body || {};
+    if (!mongoose.isValidObjectId(fromWarehouse) || !mongoose.isValidObjectId(toWarehouse) ||
+        String(fromWarehouse) === String(toWarehouse) || !Array.isArray(items) || !items.length) {
+      throw receiptError('Enter different warehouses and at least one item', 400);
     }
-
-    const requestedStatus = req.body.status || 'In Transit';
-    let finalStatus = requestedStatus;
-    let finalApprovalStatus = 'Approved';
-
-    if (requestedStatus === 'Draft') {
-      finalStatus = 'Draft';
-      finalApprovalStatus = 'Draft';
-    } else {
-      const evalResult = await ApprovalWorkflowService.evaluateApprovalNeed(
-        orgId,
-        'transfer_orders',
-        0,
-        user,
-        userRole
-      );
-
-      if (evalResult.requiresApproval) {
-        finalStatus = 'Draft';
-        finalApprovalStatus = 'Pending';
-      } else {
-        finalStatus = 'In Transit';
-        finalApprovalStatus = 'Approved';
-      }
-    }
+    const id = new mongoose.Types.ObjectId();
+    const transferNumber = typeof req.body.transferNumber === 'string' && req.body.transferNumber.trim() ||
+      'TO-' + id.toString().slice(-12).toUpperCase();
+    const evalResult = await ApprovalWorkflowService.evaluateApprovalNeed(orgId, 'transfer_orders', 0, user, userRole);
+    const finalApprovalStatus = evalResult.requiresApproval ? 'Pending' : 'Approved';
 
     const doc = await TransferOrder.create({
-      ...req.body,
-      transferNumber,
-      status: finalStatus,
-      approvalStatus: finalApprovalStatus,
-      companyId: orgId,
-      orgId,
-      createdBy: userId
+      _id: id, fromWarehouse, toWarehouse, date, items: transferLines(items), carrier, trackingNumber, shippingNotes,
+      transferNumber, status: 'Draft', approvalStatus: finalApprovalStatus, companyId: orgId, orgId, createdBy: userId
     });
 
     if (finalApprovalStatus === 'Pending') {
@@ -96,236 +72,74 @@ export const createTransferOrder = async (req: Request, res: Response, next: Nex
   } catch (error) { next(error); }
 };
 
+
+function transferLines(items: unknown) {
+  if (!Array.isArray(items) || !items.length || items.length > 200) throw receiptError('Enter transfer items', 400);
+  return items.map(line => {
+    if (!mongoose.isValidObjectId(line?.item) || !Number.isFinite(line.quantity) || line.quantity <= 0) {
+      throw receiptError('Enter a valid item and positive quantity', 400);
+    }
+    return {
+      item: line.item, quantity: line.quantity, fromBin: line.fromBin, toBin: line.toBin,
+      serialNumbers: line.serialNumbers, batchNo: line.batchNo
+    };
+  });
+}
+
 export const updateTransferOrder = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const orgId = (req as any).org?._id?.toString() || requestContext.getStore()?.orgId;
-    const filter: any = { _id: req.params.id };
-    if (orgId) filter.$or = [{ companyId: orgId }, { orgId }];
-    const doc = await TransferOrder.findOneAndUpdate(filter, req.body, { new: true, runValidators: true });
-    if (!doc) return res.status(404).json({ success: false, message: 'Transfer Order not found' });
-    res.status(200).json({ success: true, data: doc });
+    const { fromWarehouse, toWarehouse, date, items, carrier, trackingNumber, shippingNotes } = req.body || {};
+    const filter = { ...buildTenantFilter(req), _id: req.params.id, status: 'Draft', approvalStatus: { $ne: 'Pending' } };
+    const doc = await TransferOrder.findOneAndUpdate(filter, {
+      $set: { fromWarehouse, toWarehouse, date, items: items === undefined ? undefined : transferLines(items), carrier, trackingNumber, shippingNotes }
+    }, { returnDocument: 'after', runValidators: true });
+    if (!doc) throw receiptError('Only editable draft transfers can be changed', 409);
+    res.json({ success: true, data: doc });
   } catch (error) { next(error); }
 };
 
 export const deleteTransferOrder = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const orgId = (req as any).org?._id?.toString() || requestContext.getStore()?.orgId;
-    const filter: any = { _id: req.params.id };
-    if (orgId) filter.$or = [{ companyId: orgId }, { orgId }];
-    const doc = await TransferOrder.findOneAndDelete(filter);
-    if (!doc) return res.status(404).json({ success: false, message: 'Transfer Order not found' });
-    res.status(200).json({ success: true, data: {} });
+    const doc = await TransferOrder.findOneAndDelete({
+      ...buildTenantFilter(req), _id: req.params.id, status: 'Draft', approvalStatus: { $ne: 'Pending' }
+    });
+    if (!doc) throw receiptError('Only editable draft transfers can be deleted', 409);
+    res.json({ success: true, data: {} });
   } catch (error) { next(error); }
 };
 
+function transferContext(req: Request) {
+  const orgId = resolveStrictOrgId(req);
+  if (!orgId) throw receiptError('Organization context is required', 401);
+  const id = String(req.params.id);
+  if (!mongoose.isValidObjectId(id)) throw receiptError('Transfer order not found', 404);
+  const user = (req as any).user;
+  return { orgId, id: id.toLowerCase(), actor: {
+    userId: String(user?._id || user?.id || 'system'), name: user?.displayName || user?.name || 'Warehouse operator', role: user?.role || 'Warehouse operator'
+  } };
+}
+
 export const dispatchTransferOrder = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const orgId = (req as any).org?._id?.toString() || requestContext.getStore()?.orgId;
-    const filter: any = { _id: req.params.id };
-    if (orgId) filter.$or = [{ companyId: orgId }, { orgId }];
-
-    const order = await TransferOrder.findOne(filter);
-    if (!order) return res.status(404).json({ success: false, message: 'Transfer Order not found' });
-
-    if (order.status === 'In Transit' || order.status === 'Received') {
-      return res.status(400).json({ success: false, message: `Transfer Order is already ${order.status}` });
-    }
-
-    const fromWhId = order.fromWarehouse.toString();
-
-    // 1. Verify and deduct stock from source warehouse
-    for (const line of order.items) {
-      const item = await Item.findById(line.item);
-      if (!item) continue;
-
-      if (!item.warehouseStock) item.warehouseStock = [];
-      let whStock = item.warehouseStock.find((ws: any) => ws.warehouse?.toString() === fromWhId);
-
-      if (!whStock) {
-        whStock = {
-          warehouse: order.fromWarehouse as any,
-          bin: line.fromBin || '',
-          stockOnHand: item.stock || 0,
-          committedStock: 0,
-          availableStock: item.stock || 0
-        };
-        item.warehouseStock.push(whStock as any);
-      }
-
-      if (whStock.stockOnHand < line.quantity) {
-        return res.status(400).json({
-          success: false,
-          message: `Insufficient stock at source warehouse for "${item.name}". Available: ${whStock.stockOnHand}, Requested: ${line.quantity}`
-        });
-      }
-
-      whStock.stockOnHand -= line.quantity;
-      whStock.availableStock = Math.max(0, whStock.stockOnHand - whStock.committedStock);
-
-      // Handle Serial Numbers if any
-      if (line.serialNumbers && line.serialNumbers.length > 0 && item.serialNumbers) {
-        for (const sn of line.serialNumbers) {
-          const match = item.serialNumbers.find((s: any) => s.serialNo === sn);
-          if (match) {
-            match.status = 'Committed';
-            match.warehouse = 'In-Transit';
-          }
-        }
-      }
-
-      // Handle Batches if any
-      if (line.batchNo && item.batches) {
-        const batch = item.batches.find((b: any) => b.batchNo === line.batchNo && b.warehouse === fromWhId);
-        if (batch) {
-          batch.quantity = Math.max(0, batch.quantity - line.quantity);
-        }
-      }
-
-      await item.save();
-    }
-
-    order.status = 'In Transit';
-    order.dispatchDate = new Date();
-    order.dispatchedBy = (req as any).user?._id?.toString() || (req as any).user?.displayName || 'User';
-    if (req.body.carrier) order.carrier = req.body.carrier;
-    if (req.body.trackingNumber) order.trackingNumber = req.body.trackingNumber;
-    await order.save();
-
-    // Double-Entry Stock Ledger: Hub A -> In-Transit Bucket
-    for (const line of order.items) {
-      await StockLedger.create({
-        companyId: orgId,
-        orgId,
-        itemId: line.item,
-        fromLocation: { type: 'WAREHOUSE_HUB', code: fromWhId },
-        toLocation: { type: 'IN_TRANSIT_VEHICLE', code: order.trackingNumber || 'Inter-Hub Transit Vehicle' },
-        bucketFrom: 'ACTIVE_STORAGE_BINS',
-        bucketTo: 'IN_TRANSIT',
-        quantity: line.quantity,
-        referenceDocType: 'TRANSFER_ORDER',
-        referenceDocNumber: order.transferNumber,
-        actor: { name: (req as any).user?.displayName || 'Logistics Coordinator', role: 'Dispatch Gate' },
-        timestamp: new Date()
-      }).catch((e: any) => console.warn('Could not record dispatch ledger for transfer order:', e));
-    }
-
-    // Trigger GL Posting
-    try {
-      await PostingEngine.handleEvent('STOCK_TRANSFER_DISPATCHED', {
-        transferOrderId: order._id.toString(),
-        companyId: orgId
-      });
-    } catch (e) {
-      console.error('Failed to post stock transfer dispatch to GL:', e);
-    }
-
-    res.status(200).json({ success: true, data: order, message: 'Transfer Order dispatched successfully' });
+    const { orgId, id, actor } = transferContext(req);
+    const doc = await dispatchWarehouseTransfer(orgId, id, req.body || {}, actor, workspaceHasProduct(req, 'accounts'));
+    res.json({ success: true, data: doc });
   } catch (error) { next(error); }
 };
 
 export const receiveTransferOrder = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const orgId = (req as any).org?._id?.toString() || requestContext.getStore()?.orgId;
-    const filter: any = { _id: req.params.id };
-    if (orgId) filter.$or = [{ companyId: orgId }, { orgId }];
+    const { orgId, id, actor } = transferContext(req);
+    const doc = await receiveWarehouseTransfer(orgId, id, req.body || {}, actor);
+    res.json({ success: true, data: doc });
+  } catch (error) { next(error); }
+};
 
-    const order = await TransferOrder.findOne(filter);
-    if (!order) return res.status(404).json({ success: false, message: 'Transfer Order not found' });
 
-    if (order.status !== 'In Transit') {
-      return res.status(400).json({ success: false, message: 'Only In-Transit transfer orders can be received' });
-    }
-
-    const toWhId = order.toWarehouse.toString();
-
-    // Increment stock at destination warehouse
-    for (const line of order.items) {
-      const item = await Item.findById(line.item);
-      if (!item) continue;
-
-      if (!item.warehouseStock) item.warehouseStock = [];
-      let whStock = item.warehouseStock.find((ws: any) => ws.warehouse?.toString() === toWhId);
-
-      if (!whStock) {
-        whStock = {
-          warehouse: order.toWarehouse as any,
-          bin: line.toBin || '',
-          stockOnHand: 0,
-          committedStock: 0,
-          availableStock: 0
-        };
-        item.warehouseStock.push(whStock as any);
-      }
-
-      whStock.stockOnHand += line.quantity;
-      whStock.availableStock = Math.max(0, whStock.stockOnHand - whStock.committedStock);
-      if (line.toBin) whStock.bin = line.toBin;
-
-      // Handle Serial Numbers
-      if (line.serialNumbers && line.serialNumbers.length > 0 && item.serialNumbers) {
-        for (const sn of line.serialNumbers) {
-          const match = item.serialNumbers.find((s: any) => s.serialNo === sn);
-          if (match) {
-            match.status = 'Available';
-            match.warehouse = toWhId;
-            if (line.toBin) match.bin = line.toBin;
-          }
-        }
-      }
-
-      // Handle Batches
-      if (line.batchNo && item.batches) {
-        const destBatch = item.batches.find((b: any) => b.batchNo === line.batchNo && b.warehouse === toWhId);
-        if (destBatch) {
-          destBatch.quantity += line.quantity;
-          if (line.toBin) destBatch.bin = line.toBin;
-        } else {
-          item.batches.push({
-            batchNo: line.batchNo,
-            quantity: line.quantity,
-            warehouse: toWhId,
-            bin: line.toBin || '',
-            status: 'Active'
-          });
-        }
-      }
-
-      await item.save();
-    }
-
-    order.status = 'Received';
-    order.receivedDate = new Date();
-    order.receivedBy = (req as any).user?._id?.toString() || (req as any).user?.displayName || 'User';
-    await order.save();
-
-    // Double-Entry Stock Ledger: In-Transit Bucket -> Hub B Active Bins
-    for (const line of order.items) {
-      await StockLedger.create({
-        companyId: orgId,
-        orgId,
-        itemId: line.item,
-        fromLocation: { type: 'IN_TRANSIT_VEHICLE', code: order.trackingNumber || 'Inter-Hub Transit Vehicle' },
-        toLocation: { type: 'WAREHOUSE_HUB', code: toWhId, bin: line.toBin || 'DEFAULT' },
-        bucketFrom: 'IN_TRANSIT',
-        bucketTo: 'ACTIVE_STORAGE_BINS',
-        quantity: line.quantity,
-        referenceDocType: 'TRANSFER_RECEIPT',
-        referenceDocNumber: order.transferNumber,
-        actor: { name: (req as any).user?.displayName || 'Inbound Receiver', role: 'Receiving Dock' },
-        timestamp: new Date()
-      }).catch((e: any) => console.warn('Could not record receipt ledger for transfer order:', e));
-    }
-
-    // Trigger GL Posting
-    try {
-      await PostingEngine.handleEvent('STOCK_TRANSFER_RECEIVED', {
-        transferOrderId: order._id.toString(),
-        companyId: orgId
-      });
-    } catch (e) {
-      console.error('Failed to post stock transfer receipt to GL:', e);
-    }
-
-    res.status(200).json({ success: true, data: order, message: 'Transfer Order received successfully' });
+export const recordTransferShortage = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { orgId, id, actor } = transferContext(req);
+    const data = await reportTransferShortage(orgId, id, req.body || {}, actor);
+    res.json({ success: true, data });
   } catch (error) { next(error); }
 };

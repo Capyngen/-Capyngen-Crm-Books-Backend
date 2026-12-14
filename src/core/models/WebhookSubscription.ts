@@ -79,6 +79,8 @@ const LifecycleEventSchema = new Schema({
     entityId: { type: String },
     payload: { type: Schema.Types.Mixed },
     status: { type: String, enum: ['DELIVERED', 'PENDING', 'FAILED'], default: 'DELIVERED' },
+    deliveryRevision: { type: Number, default: 0 },
+    outboxRequestHash: String,
     subscribersNotified: { type: Number, default: 0 }
 }, { timestamps: true });
 

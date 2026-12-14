@@ -1,7 +1,7 @@
 import crypto from 'crypto';
-import mongoose from 'mongoose';
-import { WebhookSubscription, WebhookDeliveryLog, LifecycleEvent } from '../../../core/models/WebhookSubscription';
-import Customer from '../models/Customer';
+import type { ClientSession } from 'mongoose';
+import { enqueueBillingWebhook, processWebhookOutbox } from './WebhookOutboxService';
+import { WebhookDeliveryLog } from '../../../core/models/WebhookSubscription';
 
 export interface OutboundBillingEventData {
   crmClientId?: string;
@@ -28,73 +28,18 @@ export class WebhookDispatcherService {
     orgId: string,
     eventType: string,
     rawData: OutboundBillingEventData,
-    options?: { domain?: 'billing' | 'books' | 'inventory'; entityId?: string; syncAwait?: boolean }
+    options?: { domain?: 'billing' | 'books' | 'inventory'; entityId?: string; syncAwait?: boolean; eventKey?: string; session?: ClientSession }
   ): Promise<{ eventId: string; subscribersNotified: number }> {
-    const eventId = `evt_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
-    if (!orgId) {
-      return { eventId, subscribersNotified: 0 };
-    }
-
-    // Resolve crmClientId from linked Customer if not already populated
-    const data: OutboundBillingEventData = { ...rawData };
-    if (!data.crmClientId && data.customerId && mongoose.Types.ObjectId.isValid(String(data.customerId))) {
-      try {
-        const cust: any = await Customer.findOne({
-          _id: new mongoose.Types.ObjectId(String(data.customerId)),
-          $or: [{ orgId }, { companyId: orgId }]
-        }).select('crmClientId').lean();
-        if (cust?.crmClientId) {
-          data.crmClientId = cust.crmClientId;
-        }
-      } catch {}
-    }
-
-    const matchingSubs = await WebhookSubscription.find({
-      orgId: String(orgId),
-      isActive: true,
-      events: { $in: [eventType, '*'] }
-    });
-
-    const eventRecord = await LifecycleEvent.create({
-      orgId: String(orgId),
-      eventId,
-      eventType,
-      domain: options?.domain || 'billing',
-      entityId: options?.entityId || String(data.customerId || ''),
-      payload: { id: eventId, data },
-      status: matchingSubs.length > 0 ? 'PENDING' : 'DELIVERED',
-      subscribersNotified: matchingSubs.length
-    });
-
-    if (matchingSubs.length === 0) {
-      return { eventId, subscribersNotified: 0 };
-    }
-
-    const runDeliveries = async () => {
-      let anySuccess = false;
-      for (const sub of matchingSubs) {
-        const ok = await this.deliverWithRetries(sub, String(orgId), eventType, eventId, data);
-        if (ok) anySuccess = true;
+    const queued = await enqueueBillingWebhook(orgId, eventType, rawData, options);
+    if (options?.syncAwait && !options.session) {
+      for (let count = 0; count < queued.subscribersNotified; count++) {
+        if (!await processWebhookOutbox(this.deliverWithRetries.bind(this), new Date(), queued.eventId)) break;
       }
-      try {
-        eventRecord.status = anySuccess ? 'DELIVERED' : 'FAILED';
-        await eventRecord.save();
-      } catch {}
-    };
-
-    if (options?.syncAwait) {
-      await runDeliveries();
-    } else {
-      // Non-blocking background dispatch so invoice/quote API calls never stall
-      setImmediate(() => {
-        runDeliveries().catch((err) => console.error('[WebhookDispatcher]', err?.message || err));
-      });
     }
-
-    return { eventId, subscribersNotified: matchingSubs.length };
+    return queued;
   }
 
-  private static async deliverWithRetries(
+  static async deliverWithRetries(
     sub: any,
     orgId: string,
     eventType: string,

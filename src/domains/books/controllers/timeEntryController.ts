@@ -16,7 +16,7 @@ export const getTimeEntries = async (req: Request, res: Response) => {
     const enriched = entries.map((e: any) => {
       const obj = e.toObject ? e.toObject() : e;
       obj.timeSpent = obj.timeSpent || (obj.hours ? `${obj.hours} hrs` : '0h');
-      obj.task = obj.task || 'General Development & Diagnostics';
+      obj.task = obj.task || 'Not recorded';
       if (obj.project && typeof obj.project === 'object') {
         obj.projectName = obj.project.projectName;
       }
@@ -39,7 +39,7 @@ export const getTimeEntryById = async (req: Request, res: Response) => {
     if (!entry) return res.status(404).json({ message: 'Time Entry not found' });
     const obj: any = entry.toObject ? entry.toObject() : entry;
     obj.timeSpent = obj.timeSpent || (obj.hours ? `${obj.hours} hrs` : '0h');
-    obj.task = obj.task || 'General Development & Diagnostics';
+    obj.task = obj.task || 'Not recorded';
     if (obj.project && typeof obj.project === 'object') {
       obj.projectName = obj.project.projectName;
     }

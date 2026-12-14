@@ -3,24 +3,27 @@ import mongoose from 'mongoose';
 import { UserOrganization } from '../models/UserOrganization';
 import { Role } from '../models/Role';
 import { requestContext } from '../../../context';
+import { getWorkspaceActor } from '../../../core/services/workspaceActor';
 
 // Helper to get all child user IDs in the hierarchy
 async function getChildUserIds(orgId: string, roleId: string): Promise<string[]> {
   // 1. Find all descendant roles of this roleId
   const allRoles = await Role.find({ orgId }).lean();
   
+  const childrenByParent = new Map<string, string[]>();
+  for (const role of allRoles) {
+    if (!role.parentRoleId) continue;
+    const parent = String(role.parentRoleId);
+    const children = childrenByParent.get(parent);
+    if (children) children.push(String(role._id)); else childrenByParent.set(parent, [String(role._id)]);
+  }
   const descendantRoleIds = new Set<string>();
+  const visited = new Set([roleId]);
   const queue = [roleId];
-  
-  while (queue.length > 0) {
-    const current = queue.shift()!;
-    const children = allRoles.filter(r => r.parentRoleId?.toString() === current);
-    for (const child of children) {
-      const cId = child._id.toString();
-      if (!descendantRoleIds.has(cId)) {
-        descendantRoleIds.add(cId);
-        queue.push(cId);
-      }
+  for (let head = 0; head < queue.length; head++) {
+    for (const childId of childrenByParent.get(queue[head]) || []) {
+      if (visited.has(childId)) throw Object.assign(new Error('Reconcile the cyclic workspace role hierarchy'), { statusCode: 409 });
+      visited.add(childId); descendantRoleIds.add(childId); queue.push(childId);
     }
   }
 
@@ -37,51 +40,13 @@ async function getChildUserIds(orgId: string, roleId: string): Promise<string[]>
 }
 
 export const loadRbacContext = async (req: Request, res: Response, next: NextFunction) => {
-  const userId = (req.headers['x-user-id'] as string) || (req as any).user?._id;
-  const orgId = (req.headers['x-org-id'] as string) || (req as any).org?._id;
-
-  if (!userId || !orgId) {
-    return requestContext.run({ userId, orgId }, next);
-  }
-
+  const userId = String((req as any).user?._id || (req as any).user?.id || '');
+  const orgId = String((req as any).org?._id || '');
+  if (!userId || !orgId) return res.status(401).json({ success: false, message: 'Verified workspace identity is required' });
   try {
-    const userEmail = (req as any).user?.email;
-    const query: any = { orgId };
-    if (userId && mongoose.isValidObjectId(userId)) {
-      query.$or = [{ userId: new mongoose.Types.ObjectId(userId) }, { userId: userId }];
-      if (userEmail) query.$or.push({ email: userEmail.toLowerCase() });
-    } else if (userEmail) {
-      query.email = userEmail.toLowerCase();
-    } else {
-      query.userId = userId;
-    }
-
-    const mapping = await UserOrganization.findOne(query).populate('roleId').lean();
-
-    const isSystemAdmin = (req as any).user?.role === 'Admin' || (req as any).user?.role === 'Owner';
-    const isAdmin = mapping ? (mapping.isAdmin === true || isSystemAdmin) : isSystemAdmin;
-    let permissions = {};
-    let childUserIds: string[] = [];
-    let roleIdStr = mapping?.roleId ? (mapping.roleId as any)._id?.toString() : undefined;
-
-    if (!isAdmin && mapping?.roleId) {
-      permissions = (mapping.roleId as any).permissions || {};
-      if (roleIdStr) {
-        childUserIds = await getChildUserIds(orgId, roleIdStr);
-      }
-    }
-
-    requestContext.run({
-      userId,
-      orgId,
-      roleId: roleIdStr,
-      isAdmin,
-      permissions,
-      childUserIds
-    }, next);
-
-  } catch (error) {
-    console.error('Error loading RBAC context:', error);
-    next(error);
-  }
+    const actor = await getWorkspaceActor(req, orgId);
+    if (!actor) return res.status(403).json({ success: false, message: 'Workspace membership is not active' });
+    const childUserIds = !actor.isAdmin && actor.roleId ? await getChildUserIds(orgId, actor.roleId) : [];
+    requestContext.run({ userId, orgId, roleId: actor.roleId, isAdmin: actor.isAdmin, permissions: actor.permissions, childUserIds }, next);
+  } catch (error) { next(error); }
 };

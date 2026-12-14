@@ -1,6 +1,7 @@
 import mongoose, { Schema, Document, Types } from 'mongoose';
 
 export interface ITaxComponent {
+  statutoryHead?: string; purchaseAccountId?: Types.ObjectId; rcmLiabilityAccountId?: Types.ObjectId;
   name: string; // e.g., CGST, SGST, State Tax, County Tax
   rate: number;
   isCompound: boolean; // if true, calculates on (Base Amount + Prior Taxes) instead of just Base Amount
@@ -8,6 +9,7 @@ export interface ITaxComponent {
 }
 
 export interface ITax extends Document {
+  taxSystem?: 'GST' | 'Other';
   orgId: string;
   regime: string; // e.g., 'India - GST', 'US - California Sales Tax', 'UK - VAT'
   name: string; // e.g., 'GST 18% (Intra-State)', 'Standard VAT 20%'
@@ -20,6 +22,9 @@ export interface ITax extends Document {
 }
 
 const TaxComponentSchema = new Schema({
+  statutoryHead: { type: String, enum: ['igst', 'cgst', 'sgst', 'utgst', 'cess'] },
+  purchaseAccountId: { type: Schema.Types.ObjectId, ref: 'ChartOfAccount' },
+  rcmLiabilityAccountId: { type: Schema.Types.ObjectId, ref: 'ChartOfAccount' },
   name: { type: String, required: true },
   rate: { type: Number, required: true },
   isCompound: { type: Boolean, default: false },
@@ -28,6 +33,7 @@ const TaxComponentSchema = new Schema({
 
 const TaxSchema = new Schema<ITax>(
   {
+    taxSystem: { type: String, enum: ['GST', 'Other'] },
     orgId: { type: String, required: true, index: true },
     regime: { type: String, required: true, default: 'Global' },
     name: { type: String, required: true },

@@ -1,3 +1,10 @@
+import { sourceOptionQuery } from '../services/SourceOptionQuery';
+import { reverseProduction } from '../services/ProductionReversalService';
+import InventoryChargeSource from '../models/InventoryChargeSource';
+import mongoose from 'mongoose';
+import { getWorkspaceActor } from '../../../core/services/workspaceActor';
+import { workspaceHasProduct } from '../../../core/middlewares/entitlements';
+import { lockAccountingState } from '../../books/services/accountingState';
 import { Request, Response, NextFunction } from 'express';
 import WorkOrder from '../models/WorkOrder';
 import Item from '../models/Item';
@@ -39,19 +46,12 @@ export const createWorkOrder = async (req: Request, res: Response, next: NextFun
     const orgId = resolveStrictOrgId(req);
     if (!orgId) return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
 
-    let workOrderNumber = req.body.workOrderNumber;
-    if (!workOrderNumber) {
-      const count = await WorkOrder.countDocuments(buildTenantFilter(orgId));
-      workOrderNumber = `WO-${String(count + 1).padStart(5, '0')}`;
-    }
-
-    const payload = {
-      ...req.body,
-      workOrderNumber,
-      companyId: orgId,
-      orgId
-    };
-
+    const id = new mongoose.Types.ObjectId();
+    const workOrderNumber = req.body.workOrderNumber || 'WO-' + String(id).slice(-12).toUpperCase();
+    if (!await Item.exists(scopedIdFilter(String(req.body.itemId), orgId))) return res.status(404).json({ success: false, message: 'Finished item not found in this workspace' });
+    const allowed = ['itemId', 'quantity', 'routingId', 'salesOrderId', 'targetWarehouseId', 'sourceWarehouseId', 'sourceBin', 'targetBin', 'productionTracking', 'scrapQuantity', 'startDate', 'endDate', 'notes'];
+    const payload = { ...Object.fromEntries(allowed.filter(key => req.body[key] !== undefined).map(key => [key, req.body[key]])),
+      _id: id, workOrderNumber, status: 'Planned', orgId, companyId: orgId };
     const doc = await WorkOrder.create(payload);
     res.status(201).json({ success: true, data: doc });
   } catch (error) { next(error); }
@@ -61,11 +61,13 @@ export const updateWorkOrder = async (req: Request, res: Response, next: NextFun
   try {
     const orgId = resolveStrictOrgId(req);
     if (!orgId) return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
-    const doc = await WorkOrder.findOneAndUpdate(
-      scopedIdFilter(String(req.params.id), orgId),
-      { ...req.body, orgId, companyId: orgId },
-      { new: true, runValidators: true }
-    );
+    const allowed = ['itemId', 'quantity', 'routingId', 'targetWarehouseId', 'sourceWarehouseId', 'sourceBin', 'targetBin', 'productionTracking', 'scrapQuantity', 'startDate', 'endDate', 'notes'];
+    if (req.body.status && !['Planned', 'In Progress', 'Cancelled'].includes(req.body.status)) return res.status(409).json({ success: false, message: 'Complete production through its atomic completion action' });
+    const changes = Object.fromEntries(allowed.filter(key => req.body[key] !== undefined).map(key => [key, req.body[key]]));
+    if (req.body.status) changes.status = req.body.status;
+    if (changes.itemId && !await Item.exists(scopedIdFilter(String(changes.itemId), orgId))) return res.status(404).json({ success: false, message: 'Finished item not found in this workspace' });
+    const doc = await WorkOrder.findOneAndUpdate({ ...scopedIdFilter(String(req.params.id), orgId), status: { $in: ['Planned', 'In Progress'] }, assemblyId: { $exists: false } },
+      { $set: changes }, { returnDocument: 'after', runValidators: true });
     if (!doc) return res.status(404).json({ success: false, message: 'Work Order not found' });
     res.status(200).json({ success: true, data: doc });
   } catch (error) { next(error); }
@@ -75,7 +77,7 @@ export const deleteWorkOrder = async (req: Request, res: Response, next: NextFun
   try {
     const orgId = resolveStrictOrgId(req);
     if (!orgId) return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
-    const doc = await WorkOrder.findOneAndDelete(scopedIdFilter(String(req.params.id), orgId));
+    const doc = await WorkOrder.findOneAndDelete({ ...scopedIdFilter(String(req.params.id), orgId), status: 'Planned', assemblyId: { $exists: false } });
     if (!doc) return res.status(404).json({ success: false, message: 'Work Order not found' });
     res.status(200).json({ success: true, data: {} });
   } catch (error) { next(error); }
@@ -85,146 +87,40 @@ export const deleteWorkOrder = async (req: Request, res: Response, next: NextFun
 // @route   POST /api/v1/books/inventory/work-orders/:id/complete
 export const completeWorkOrder = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const orgId = resolveStrictOrgId(req);
-    if (!orgId) return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
-
-    const order = await WorkOrder.findOne(scopedIdFilter(String(req.params.id), orgId));
-    if (!order) return res.status(404).json({ success: false, message: 'Work Order not found' });
-
-    if (order.status === 'Completed') {
-      return res.status(400).json({ success: false, message: 'Work Order is already completed' });
-    }
-
-    const qtyToProduce = Number(order.quantity || 1);
-    const scrapQty = Number(order.scrapQuantity || 0);
-
-    const finishedGood = await Item.findById(order.itemId);
-    if (!finishedGood) return res.status(404).json({ message: 'Finished good item not found' });
-
-    // 1. Calculate Standard/Actual BOM Production Costs
-    let rawMaterialCost = 0;
-    if (finishedGood.bom && Array.isArray(finishedGood.bom)) {
-      for (const comp of finishedGood.bom) {
-        const compItem = await Item.findById(comp.itemId);
-        const unitRate = compItem?.purchaseRate || comp.unitCost || 100;
-        const wastageFactor = 1 + ((comp.wastagePercent || 0) / 100);
-        rawMaterialCost += (comp.quantity * qtyToProduce * wastageFactor) * unitRate;
-      }
-    } else {
-      rawMaterialCost = (finishedGood.purchaseRate || 500) * qtyToProduce;
-    }
-
-    rawMaterialCost = Math.round(rawMaterialCost * 100) / 100;
-
-    // Labor and Overhead absorption (standard 12% of material cost)
-    const laborOverheadCost = Math.round(rawMaterialCost * 0.12 * 100) / 100;
-
-    // Scrap Cost calculation
-    let scrapCost = 0;
-    if (scrapQty > 0 && qtyToProduce > 0) {
-      scrapCost = Math.round(((scrapQty / qtyToProduce) * rawMaterialCost) * 100) / 100;
-    }
-
-    // Capitalized Finished Goods Value
-    const finishedGoodsCapitalized = Math.round((rawMaterialCost - scrapCost + laborOverheadCost) * 100) / 100;
-
-    // 2. Execute BOM Assembly in Inventory (deducts stock of components, increases finished goods, writes double-entry StockLedger)
-    await InventoryBOMService.assembleKit(order.itemId, qtyToProduce, {
-      orgId,
-      referenceDocNumber: order.workOrderNumber,
-      actor: {
-        userId: (req as any).user?._id?.toString(),
-        name: (req as any).user?.displayName || (req as any).user?.name || 'Production Supervisor',
-        role: 'Manufacturing Line Lead'
-      }
+    const orgId = resolveStrictOrgId(req), actor = orgId ? await getWorkspaceActor(req, orgId) : null;
+    if (!orgId || !actor) return res.status(401).json({ success: false, message: 'Verified workspace actor is required' });
+    const result = await mongoose.connection.transaction(async session => {
+      await lockAccountingState(orgId, session);
+      const order = await WorkOrder.findOne(scopedIdFilter(String(req.params.id), orgId)).session(session);
+      if (!order) throw Object.assign(new Error('Work order not found'), { statusCode: 404 });
+      if (order.status === 'Completed') return order;
+      if (!['Planned', 'In Progress'].includes(order.status)) throw Object.assign(new Error('Only active production can complete'), { statusCode: 409 });
+      const assembly = await InventoryBOMService.assembleKit(order.itemId, order.quantity, {
+        orgId, requestId: 'work-order:' + String(order._id), referenceDocNumber: order.workOrderNumber, scrapQuantity: order.scrapQuantity,
+        sourceWarehouseId: String(order.sourceWarehouseId || ''), targetWarehouseId: String(order.targetWarehouseId || ''),
+        sourceBin: order.get('sourceBin'), targetBin: order.get('targetBin'),
+        overheads: order.get('productionTracking')?.overheads, componentPicks: order.get('productionTracking')?.componentPicks, outputSerialNumbers: order.get('productionTracking')?.outputSerialNumbers, outputBatch: order.get('productionTracking')?.outputBatch, actor: { userId: actor.id, name: actor.name, role: actor.role }, session,
+      });
+      if (workspaceHasProduct(req, 'books') && !assembly.laborOverheadValueMinor && assembly.materialValueMinor) {
+        const account = async (name: string, type: string) => {
+          const matches = await ChartOfAccount.find({ orgId, status: 'Active', $or: [{ systemAccountType: name }, { accountName: name, accountType: type }] }).session(session);
+          if (matches.length > 1) throw new Error('Reconcile ambiguous production account mapping: ' + name);
+          if (matches[0]) return String(matches[0]._id);
+          const created = await new ChartOfAccount({ orgId, accountName: name, accountType: type, systemAccountType: name, isSystemAccount: true }).save({ session }); return String(created._id);
+        };
+        const inventory = await account('Inventory Asset', 'Stock Asset');
+        const lines = [{ accountId: inventory, credit: assembly.materialValueMinor / 100 }, { accountId: inventory, debit: assembly.finishedValueMinor / 100 }];
+        if (assembly.scrapValueMinor) lines.push({ accountId: await account('Manufacturing Scrap Expense', 'Expense'), debit: assembly.scrapValueMinor / 100 });
+        await LedgerService.postTransaction(orgId, String(order._id), 'ManufacturingAssembly', new Date(), lines, { session });
+        await mongoose.connection.collection('inventoryassemblies').updateOne({ _id: assembly._id, orgId }, { $set: { accountingStatus: 'Posted', workOrderId: String(order._id) } }, { session });
+        order.set('accountingStatus', 'Posted');
+      } else order.set('accountingStatus', assembly.laborOverheadValueMinor ? 'Pending actual charge bill reconciliation' : workspaceHasProduct(req, 'books') ? 'Zero carrying value' : 'Pending');
+      order.set('assemblyId', String(assembly._id));
+      order.set('productionCost', { materialValueMinor: assembly.materialValueMinor, finishedValueMinor: assembly.finishedValueMinor, scrapValueMinor: assembly.scrapValueMinor });
+      order.status = 'Completed'; order.completedAt = new Date(); return order.save({ session });
     });
-
-    // 3. Update Warehouse Stock
-    if (order.targetWarehouseId) {
-      if (!finishedGood.warehouseStock) finishedGood.warehouseStock = [];
-      let ws = finishedGood.warehouseStock.find(
-        (w: any) => w.warehouse?.toString() === order.targetWarehouseId?.toString()
-      );
-      if (ws) {
-        ws.stockOnHand += qtyToProduce;
-        ws.availableStock = Math.max(0, ws.stockOnHand - (ws.committedStock || 0));
-      } else {
-        finishedGood.warehouseStock.push({
-          warehouse: order.targetWarehouseId as any,
-          bin: '',
-          stockOnHand: qtyToProduce,
-          committedStock: 0,
-          availableStock: qtyToProduce
-        } as any);
-      }
-      await finishedGood.save();
-    }
-
-    // 4. Double-Entry Manufacturing Costing GL Posting
-    // Debit: Finished Goods Inventory (Asset)
-    // Debit (if scrap): Manufacturing Scrap Expense (Expense)
-    // Credit: Raw Materials Inventory (Asset)
-    // Credit: Labor & Overhead Applied (WIP Absorption)
-    let finishedGoodsCoa = await ChartOfAccount.findOne({ orgId, accountName: { $regex: /Finished Goods/i } });
-    if (!finishedGoodsCoa) finishedGoodsCoa = await ChartOfAccount.findOne({ orgId, accountType: 'Inventory' });
-
-    let rawMaterialsCoa = await ChartOfAccount.findOne({ orgId, accountName: { $regex: /Raw Material|Inventory Asset/i } });
-    if (!rawMaterialsCoa) rawMaterialsCoa = await ChartOfAccount.findOne({ orgId, accountType: 'Inventory' });
-
-    let overheadCoa = await ChartOfAccount.findOne({ orgId, accountName: { $regex: /Labor.*Overhead|Manufacturing Overhead/i } });
-    if (!overheadCoa) overheadCoa = await ChartOfAccount.findOne({ orgId, accountCategory: 'Expense' });
-
-    let scrapCoa = await ChartOfAccount.findOne({ orgId, accountName: { $regex: /Scrap|Spoilage/i } });
-    if (!scrapCoa) scrapCoa = await ChartOfAccount.findOne({ orgId, accountCategory: 'Expense' });
-
-    const fgAccId = finishedGoodsCoa ? finishedGoodsCoa._id.toString() : 'Finished Goods Inventory';
-    const rmAccId = rawMaterialsCoa ? rawMaterialsCoa._id.toString() : 'Raw Materials Inventory';
-    const ovhAccId = overheadCoa ? overheadCoa._id.toString() : 'Manufacturing Overhead Applied';
-    const scrapAccId = scrapCoa ? scrapCoa._id.toString() : 'Manufacturing Scrap Expense';
-
-    const ledgerLines: any[] = [];
-    ledgerLines.push({ accountId: fgAccId, debit: finishedGoodsCapitalized, credit: 0 });
-    if (scrapCost > 0) {
-      ledgerLines.push({ accountId: scrapAccId, debit: scrapCost, credit: 0 });
-    }
-    ledgerLines.push({ accountId: rmAccId, debit: 0, credit: rawMaterialCost });
-    ledgerLines.push({ accountId: ovhAccId, debit: 0, credit: laborOverheadCost });
-
-    // Strict Double Entry Verification
-    const debits = ledgerLines.reduce((s, l) => s + (l.debit || 0), 0);
-    const credits = ledgerLines.reduce((s, l) => s + (l.credit || 0), 0);
-    if (Math.abs(debits - credits) > 0.02) {
-      // Small rounding adjustment to overhead
-      const diff = debits - credits;
-      ledgerLines[ledgerLines.length - 1].credit += diff;
-    }
-
-    await LedgerService.postTransaction(
-      orgId,
-      order._id.toString(),
-      'ManufacturingAssembly',
-      new Date(),
-      ledgerLines
-    );
-
-    order.status = 'Completed';
-    order.completedAt = new Date();
-    await order.save();
-
-    res.status(200).json({ 
-      success: true, 
-      data: order, 
-      costing: {
-        rawMaterialCost,
-        laborOverheadCost,
-        scrapCost,
-        finishedGoodsCapitalized
-      },
-      message: `Work Order ${order.workOrderNumber} completed. ${qtyToProduce} unit(s) assembled into Finished Goods. Balanced manufacturing journal posted to GL.` 
-    });
-  } catch (error: any) {
-    res.status(400).json({ success: false, message: error.message || 'Failed to complete work order' });
-  }
+    res.json({ success: true, data: result, message: 'Production saved with actual material carrying costs. Accounting status is recorded on the work order.' });
+  } catch (error) { next(error); }
 };
 
 // @desc    Explode Multi-Level Bill of Materials (BOM) hierarchy
@@ -232,10 +128,16 @@ export const completeWorkOrder = async (req: Request, res: Response, next: NextF
 export const getBOMExplosion = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { itemId } = req.params;
-    const item = await Item.findById(itemId);
+    const orgId = resolveStrictOrgId(req);
+    if (!orgId) return res.status(401).json({ success: false, message: 'Verified workspace is required' });
+    const item = await Item.findOne(scopedIdFilter(String(itemId), orgId));
     if (!item) return res.status(404).json({ message: 'Item not found' });
 
-    const explode = async (targetItem: any, currentLevel = 1): Promise<any> => {
+    let visitedNodes = 0;
+    const explode = async (targetItem: any, currentLevel = 1, ancestors = new Set<string>()): Promise<any> => {
+      const key = String(targetItem._id);
+      if (ancestors.has(key) || currentLevel > 25 || ++visitedNodes > 1000) throw new Error('Reconcile cyclic or excessively deep BOM structure');
+      const path = new Set(ancestors); path.add(key);
       if (!targetItem.bom || targetItem.bom.length === 0) {
         return {
           itemId: targetItem._id,
@@ -251,7 +153,7 @@ export const getBOMExplosion = async (req: Request, res: Response, next: NextFun
 
       const children = await Promise.all(
         targetItem.bom.map(async (b: any) => {
-          const comp = await Item.findById(b.itemId);
+          const comp = await Item.findOne(scopedIdFilter(String(b.itemId), orgId));
           if (!comp) {
             return {
               itemId: b.itemId,
@@ -263,7 +165,7 @@ export const getBOMExplosion = async (req: Request, res: Response, next: NextFun
               children: []
             };
           }
-          const subTree = await explode(comp, currentLevel + 1);
+          const subTree = await explode(comp, currentLevel + 1, path);
           return {
             ...subTree,
             quantityRequired: b.quantity,
@@ -289,5 +191,20 @@ export const getBOMExplosion = async (req: Request, res: Response, next: NextFun
 
     const tree = await explode(item, 1);
     res.json(tree);
+  } catch (error) { next(error); }
+};
+
+export const getProductionChargeOptions = async (req: Request, res: Response, next: NextFunction) => {
+  try { const orgId = resolveStrictOrgId(req); if (!orgId) return res.status(401).json({ success: false, message: 'Verified workspace is required' });
+    const query = sourceOptionQuery(req.query);
+    const rows = await InventoryChargeSource.find({ orgId, status: 'Active', ...query.filter(['reference', 'evidenceReference']) }).select('reference currency amountMinor evidenceReference').sort({ date: -1, _id: -1 }).skip(query.skip).limit(101).lean();
+    res.json({ success: true, data: rows.slice(0, 100), pagination: { page: query.page, hasMore: rows.length > 100 } });
+  } catch (error) { next(error); }
+};
+
+export const reverseWorkOrder = async (req: Request, res: Response, next: NextFunction) => {
+  try { const orgId = resolveStrictOrgId(req), actor = orgId ? await getWorkspaceActor(req, orgId) : null;
+    if (!orgId || !actor) return res.status(401).json({ success: false, message: 'Verified actor is required' });
+    res.json({ success: true, data: await reverseProduction(orgId, String(req.params.id), { userId: actor.id, name: actor.name, role: actor.role }, req.body.reason, workspaceHasProduct(req, 'books')) });
   } catch (error) { next(error); }
 };

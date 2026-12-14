@@ -2,37 +2,34 @@ import { Request, Response, NextFunction } from 'express';
 import mongoose from 'mongoose';
 import MoveOrder from '../models/MoveOrder';
 import Item from '../models/Item';
+import { hasTrackedStock } from '../services/OutboundSerialService';
+import { resolveStrictOrgId } from '../../../core/utils/tenantFilter';
 import StockLedger from '../models/StockLedger';
 import { buildTenantFilter } from '../../../core/utils/tenantFilter';
+import { getPagination, paginationMeta } from '../../../core/http/apiResponse';
 
 export const getMoveOrders = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const tenantFilter = buildTenantFilter(req);
-    const filter: any = { ...tenantFilter };
-
-    if (req.query.status) {
-      filter.status = req.query.status;
+    const { status, warehouse, search } = req.query;
+    const conditions: Record<string, unknown>[] = [buildTenantFilter(req)];
+    if (status && status !== 'All') conditions.push({ status });
+    if (typeof warehouse === 'string' && warehouse.trim()) {
+      const text = warehouse.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      conditions.push({
+        $or: [{ warehouse: warehouse.trim() }, { warehouseName: { $regex: text, $options: 'i' } }]
+      });
     }
-    if (req.query.warehouse) {
-      filter.$or = [
-        { warehouse: req.query.warehouse },
-        { warehouseName: { $regex: String(req.query.warehouse), $options: 'i' } }
-      ];
-    }
-    if (req.query.search) {
-      const s = String(req.query.search);
-      filter.$or = [
-        { moveOrderNumber: { $regex: s, $options: 'i' } },
-        { itemName: { $regex: s, $options: 'i' } },
-        { itemSku: { $regex: s, $options: 'i' } },
-        { fromBin: { $regex: s, $options: 'i' } },
-        { toBin: { $regex: s, $options: 'i' } }
-      ];
+    if (typeof search === 'string' && search.trim()) {
+      const text = search.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      conditions.push({
+        $or: ['moveOrderNumber', 'itemName', 'itemSku', 'fromBin', 'toBin'].map(field => ({
+          [field]: { $regex: text, $options: 'i' }
+        }))
+      });
     }
 
-    const page = Math.max(1, parseInt(String(req.query.page || '1'), 10));
-    const limit = Math.max(1, parseInt(String(req.query.limit || '50'), 10));
-    const skip = (page - 1) * limit;
+    const filter = { $and: conditions };
+    const { page, limit, skip } = getPagination(req.query, 50);
 
     const [docs, totalCount] = await Promise.all([
       MoveOrder.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit),
@@ -44,12 +41,7 @@ export const getMoveOrders = async (req: Request, res: Response, next: NextFunct
       message: 'Move orders retrieved successfully',
       data: docs,
       count: docs.length,
-      meta: {
-        page,
-        limit,
-        totalCount,
-        totalPages: Math.ceil(totalCount / limit)
-      }
+      meta: paginationMeta(page, limit, totalCount)
     });
   } catch (error) {
     next(error);
@@ -119,6 +111,13 @@ export const executeMoveOrder = async (req: Request, res: Response, next: NextFu
       ? { _id: req.params.id, ...tenantFilter }
       : { _id: req.params.id };
 
+    const source = await MoveOrder.findOne(filter);
+    const orgId = resolveStrictOrgId(req);
+    if (!orgId) return res.status(401).json({ success: false, message: 'Organization context is required' });
+    if (source && await hasTrackedStock(orgId, [{ item: source.item, name: source.itemName, sku: source.itemSku }])) {
+      return res.status(409).json({ success: false, message: 'Use a serial-aware warehouse transfer for serialized goods' });
+    }
+
     const doc = await MoveOrder.findOneAndUpdate(
       filter,
       {
@@ -144,7 +143,7 @@ export const executeMoveOrder = async (req: Request, res: Response, next: NextFu
     if (doc.itemName) itemFilter.$or.push({ name: doc.itemName });
 
     if (itemFilter.$or.length > 0) {
-      const matchedItem = await Item.findOne(itemFilter);
+      const matchedItem = await Item.findOne({ $and: [tenantFilter, itemFilter] });
       if (matchedItem) {
         // Update batch / warehouse stock bin if matching fromBin
         if (matchedItem.batches && Array.isArray(matchedItem.batches)) {

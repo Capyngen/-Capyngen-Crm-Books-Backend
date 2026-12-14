@@ -2,6 +2,7 @@ import mongoose, { Document, Schema } from 'mongoose';
 import { IInvoiceItem } from './Invoice'; // Reuse item structure
 
 export interface IRecurringInvoice extends Document {
+  currency?: string; sourceTaxInput?: any;
   orgId?: string;
   companyId?: any;
   profileName: string;
@@ -11,7 +12,11 @@ export interface IRecurringInvoice extends Document {
   endsOn?: Date;
   neverExpires: boolean;
   paymentTerms?: string;
-  status: 'Active' | 'Stopped' | 'Draft';
+  status: 'Active' | 'Paused' | 'Stopped' | 'Draft';
+  activatedAt?: Date;
+  nextRunAt?: Date;
+  billingCycle?: number;
+  renewalRetryAfter?: Date;
   
   items: IInvoiceItem[];
   subTotal: number;
@@ -47,6 +52,7 @@ const RecurringInvoiceItemSchema = new Schema({
 });
 
 const RecurringInvoiceSchema = new Schema<IRecurringInvoice>({
+  currency: String, sourceTaxInput: Schema.Types.Mixed,
   orgId: { type: String },
   companyId: { type: Schema.Types.Mixed },
   profileName: { type: String, required: true },
@@ -58,9 +64,13 @@ const RecurringInvoiceSchema = new Schema<IRecurringInvoice>({
   paymentTerms: { type: String },
   status: { 
     type: String, 
-    enum: ['Active', 'Stopped', 'Draft'],
+    enum: ['Active', 'Paused', 'Stopped', 'Draft'],
     default: 'Draft'
   },
+  activatedAt: Date,
+  nextRunAt: Date,
+  billingCycle: { type: Number, min: 0 },
+  renewalRetryAfter: Date,
   
   items: [RecurringInvoiceItemSchema],
   subTotal: { type: Number, required: true, default: 0 },

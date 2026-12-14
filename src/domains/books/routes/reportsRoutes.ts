@@ -8,7 +8,7 @@ import { getCommittedStockDetails, getInventoryAgingSummary, getStockSummary, ge
 
 import { getInventorySummary, getInventoryValuationSummary, getFifoCostLotTracking } from '../controllers/inventoryReportsController';
 import { getCustomerBalances, getVendorBalances } from '../controllers/balanceReportsController';
-import { getBalanceSheet, getCashFlow, getHorizontalPL, getHorizontalBS, getMovementOfEquity, getBusinessPerformanceRatios } from '../controllers/reportsController';
+import { classifyCashFlowLine, getBalanceSheet, getCashFlow, getHorizontalPL, getHorizontalBS, getMovementOfEquity, getBusinessPerformanceRatios } from '../controllers/reportsController';
 import { getReceivablesAging, getInvoiceDetails } from '../controllers/receivablesReportsController';
 
 import { getARAgingDetails, getSalesOrderDetailsReport, getDeliveryChallanDetailsReport, getQuoteDetailsReport, getQuoteItemDetailsReport, getReceivableSummary, getReceivableDetails } from '../controllers/receivablesReportsController';
@@ -56,6 +56,7 @@ router.get('/customer-balances', getCustomerBalances);
 router.get('/vendor-balances', getVendorBalances);
 router.get('/balance-sheet', getBalanceSheet);
 router.get('/cash-flow', getCashFlow);
+router.post('/cash-flow/:id/classification', classifyCashFlowLine);
 
 router.get('/horizontal-pl', getHorizontalPL);
 router.get('/horizontal-bs', getHorizontalBS);

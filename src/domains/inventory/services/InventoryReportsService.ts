@@ -94,45 +94,18 @@ export class InventoryReportsService {
    * 2. Inventory Valuation Report (FIFO / Moving Average)
    */
   static async getInventoryValuation(orgId: string) {
-    const filter = this.getOrgFilter(orgId);
-    const items = await Item.find(this.getItemFilter(filter)).lean();
-
-    const rows = items.map((i: any) => {
-      const stock = Number(i.stockOnHand !== undefined ? i.stockOnHand : (i.stock || 0));
-      const rate = Number(i.costPrice !== undefined ? i.costPrice : (i.purchaseRate || 0));
-      const assetValue = Math.round(stock * rate * 100) / 100;
-
-      return {
-        id: i._id,
-        itemId: i._id,
-        item: i.name || i.itemName,
-        itemName: i.name || i.itemName,
-        sku: i.sku || '',
-        quantityOnHand: stock,
-        stockOnHand: stock,
-        costPerUnit: rate,
-        purchaseRate: rate,
-        assetValue: assetValue,
-        inventoryValue: assetValue,
-        wacRate: rate,
-        wacValuation: assetValue,
-        fifoValuation: assetValue,
-        variance: 0,
-        valuationMethod: (i as any).valuationMethod || 'FIFO / Moving Average'
-      };
-    });
-
-    const totalAssetValue = rows.reduce((s, r) => s + r.assetValue, 0);
-    const totalUnits = rows.reduce((s, r) => s + r.stockOnHand, 0);
-
-    const summary = {
-      totalAssetValue,
-      totalUnits,
-      avgUnitCost: totalUnits > 0 ? Math.round((totalAssetValue / totalUnits) * 100) / 100 : 0,
-      costingStandard: 'FIFO / WAC Compliant'
-    };
-
-    return { summary, rows };
+    const { InventoryValuationService } = await import('./InventoryValuationService');
+    const positions = await InventoryValuationService.getValuationReport(orgId);
+    const rows = positions.map(row => ({ ...row, itemName: row.name, stockOnHand: row.quantityOnHand,
+      purchaseRate: row.costPerUnit, inventoryValue: row.assetValue, valuationMethod: row.valuationMethod }));
+    const unreconciledCount = rows.filter(row => row.needsReconciliation).length;
+    return { summary: { totalSKUs: rows.length, totalQuantity: rows.reduce((sum, row) => sum + row.quantityOnHand, 0),
+      totalInventoryValue: unreconciledCount ? null : rows.reduce((sum, row) => sum + (row.assetValue || 0), 0),
+      recordedLayerValue: rows.reduce((sum, row) => sum + (row.assetValue || 0), 0), unreconciledCount,
+      totalAssetValue: unreconciledCount ? null : rows.reduce((sum, row) => sum + (row.assetValue || 0), 0),
+      totalUnits: rows.reduce((sum, row) => sum + row.quantityOnHand, 0),
+      avgUnitCost: unreconciledCount ? null : rows.reduce((sum, row) => sum + row.quantityOnHand, 0) > 0 ? rows.reduce((sum, row) => sum + (row.assetValue || 0), 0) / rows.reduce((sum, row) => sum + row.quantityOnHand, 0) : 0,
+      costingStandard: unreconciledCount ? 'Reconciliation required' : 'Source-backed carrying costs', currency: rows[0]?.currency }, rows };
   }
 
   /**

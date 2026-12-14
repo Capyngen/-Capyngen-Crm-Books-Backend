@@ -1,3 +1,10 @@
+import { hasEntitledFeature } from '../middlewares/hrmsAuth';
+import { VendorAdvance, resolveAdvanceApproval } from '../../domains/books/services/VendorAdvanceService';
+import { getEntitlementsByProduct, getActiveWorkspaceProducts } from '../middlewares/entitlements';
+import { lockAccountingState } from '../../domains/books/services/accountingState';
+import { postMatchedVendorCredit } from '../../domains/books/services/MatchedVendorCreditService';
+import { postMatchedVendorPayment } from '../../domains/books/services/MatchedVendorPaymentService';
+import { postMatchedVendorBill } from '../../domains/books/services/PurchaseBillMatchingService';
 import mongoose from 'mongoose';
 import { requestContext } from '../../context';
 import { ApprovalRule, IApprovalRule } from '../models/ApprovalRule';
@@ -11,17 +18,21 @@ import Invoice from '../../domains/billing/models/Invoice';
 import Bill from '../../domains/inventory/models/Bill';
 import SalesOrder from '../../domains/billing/models/SalesOrder';
 import PurchaseOrder from '../../domains/inventory/models/PurchaseOrder';
+import { lockPurchasingVendor } from '../../domains/inventory/services/VendorMasterService';
 import Expense from '../../domains/books/models/Expense';
+import { postCustomerCredit } from '../../domains/billing/services/CustomerCreditDocument';
 import CreditNote from '../../domains/billing/models/CreditNote';
 import VendorCredit from '../../domains/inventory/models/VendorCredit';
 import InventoryAdjustment from '../../domains/inventory/models/InventoryAdjustment';
-import { StockLedger } from '../../domains/inventory/models/StockLedger';
+import { postInventoryAdjustment } from '../../domains/inventory/services/InventoryAdjustmentService';
 import Quote from '../../domains/billing/models/Quote';
 import DeliveryChallan from '../../domains/inventory/models/DeliveryChallan';
 import TransferOrder from '../../domains/inventory/models/TransferOrder';
 import PaymentMade from '../../domains/books/models/PaymentMade';
 import { Journal } from '../../domains/books/models/Journal';
 import { LedgerService } from '../../domains/books/services/ledgerService';
+import { resolveManualJournalAccounts } from '../../domains/books/services/manualJournalAccounts';
+import { lockSalesOrderBilling, postShipmentInvoice, shipmentBillingError } from '../../domains/billing/services/ShipmentInvoiceService';
 
 export const SUPPORTED_APPROVAL_MODULES = [
   { id: 'invoices', label: 'Invoices', model: 'Invoice' },
@@ -64,7 +75,7 @@ export class ApprovalWorkflowService {
       if (user?.email) {
         conditions.push({ email: user.email.toLowerCase() });
       }
-      const userOrg = await UserOrganization.findOne({ orgId, $or: conditions }).populate('roleId').lean();
+      const userOrg = await UserOrganization.findOne({ orgId, $or: conditions }).populate({ path: 'roleId', match: { orgId } }).lean();
       if (userOrg?.roleId) {
         userRole = userOrg.roleId;
         roleId = (userOrg.roleId as any)._id?.toString();
@@ -145,7 +156,7 @@ export class ApprovalWorkflowService {
     userRole: any
   ): Promise<{ requiresApproval: boolean; reason?: string; parentRoleId?: string; approverRoles?: string[] }> {
     // Admin, Owner, or Workspace Owner always bypass approval (they self-approve)
-    const isAdmin = user?.role === 'Admin' || user?.role === 'Owner' || user?.isWorkspaceOwner || user?.isAdmin || userRole?.name === 'Admin';
+    const isAdmin = user?.isWorkspaceOwner === true || user?.isAdmin === true || (user?.workspaceRoleResolved !== true && (user?.role === 'Admin' || user?.role === 'Owner' || userRole?.name === 'Admin'));
     if (isAdmin) {
       return { requiresApproval: false, reason: 'Administrator auto-approved' };
     }
@@ -186,12 +197,16 @@ export class ApprovalWorkflowService {
     requestedBy: string;
     requestedByName?: string;
     creatorRoleId?: string;
-  }) {
+  }, session?: mongoose.ClientSession) {
     const { orgId, module, documentId, documentNumber, amount, customerOrVendorName, requestedBy, requestedByName, creatorRoleId } = params;
+
+    if (!session && module === 'invoices' && await Invoice.exists({ _id: documentId, orgId, shipmentId: { $exists: true } })) {
+      throw shipmentBillingError('Submit the invoice from its shipment so quantities and approval stay synchronized.');
+    }
 
     let parentRoleId: string | undefined;
     if (creatorRoleId) {
-      const role = await Role.findById(creatorRoleId).lean();
+      const role = await Role.findOne({ _id: creatorRoleId, orgId }).session(session ?? null).lean();
       if (role?.parentRoleId) {
         parentRoleId = role.parentRoleId.toString();
       }
@@ -199,7 +214,7 @@ export class ApprovalWorkflowService {
 
     const rule = await this.getModuleRule(orgId, module);
 
-    const existingRequest = await ApprovalRequest.findOne({ orgId, module, entityId: documentId });
+    const existingRequest = await ApprovalRequest.findOne({ orgId, module, entityId: documentId }).session(session ?? null);
     const isResubmission = existingRequest && existingRequest.status === 'Rejected';
 
     const request = await ApprovalRequest.findOneAndUpdate(
@@ -232,9 +247,21 @@ export class ApprovalWorkflowService {
           }
         }
       },
-      { upsert: true, new: true }
+      { upsert: true, returnDocument: 'after', session }
     );
 
+    if (!session) this.notifyApprovalSubmitted({
+      orgId, module, documentId, documentNumber, amount, requestedByName
+    });
+
+    return request;
+  }
+
+  static notifyApprovalSubmitted(params: {
+    orgId: string; module: string; documentId: string;
+    documentNumber?: string; amount?: number; requestedByName?: string;
+  }) {
+    const { orgId, module, documentId, documentNumber, amount, requestedByName } = params;
     NotificationService.notifyAdmins({
       orgId,
       type: 'approval_pending',
@@ -254,7 +281,6 @@ export class ApprovalWorkflowService {
       ],
     }).catch(() => {});
 
-    return request;
   }
 
   /**
@@ -266,7 +292,7 @@ export class ApprovalWorkflowService {
     if (!request || request.status !== 'Pending') return false;
 
     // 1. Admin or Owner has override approval authority
-    if (user?.role === 'Admin' || user?.role === 'Owner' || user?.isWorkspaceOwner || user?.isAdmin || userRole?.name === 'Admin') {
+    if (user?.isWorkspaceOwner === true || user?.isAdmin === true || (user?.workspaceRoleResolved !== true && (user?.role === 'Admin' || user?.role === 'Owner' || userRole?.name === 'Admin'))) {
       return true;
     }
 
@@ -307,8 +333,34 @@ export class ApprovalWorkflowService {
       throw new Error('Approval request not found');
     }
 
+    if (module === 'invoices' && await Invoice.exists({ _id: documentId, orgId, shipmentId: { $exists: true } })) {
+      return this.resolveShipmentInvoiceApproval(params, 'Approved');
+    }
+    if (module === 'manual_journals') return this.resolveManualJournalApproval(params, 'Approved');
+    if (module === 'credit_notes') return this.resolveCustomerCreditApproval(params, 'Approved');
+    if (module === 'purchase_orders') return this.resolvePurchaseOrderApproval(params, 'Approved');
+    if (module === 'inventory_adjustments') return this.resolveInventoryAdjustmentApproval(params, 'Approved');
+
     if (!this.canUserApprove(request, approverUser, approverRole)) {
       throw new Error('You do not have permission to approve this transaction');
+    }
+
+    if (module === 'bills' && await Bill.exists({ _id: documentId, orgId, matchedReceiptBill: true })) {
+      return this.resolveMatchedPurchaseApproval(params, 'Approved', 'bills');
+    }
+    if (module === 'payments_made' && (await PaymentMade.exists({ _id: documentId, orgId, managedBillSettlement: true }) || await VendorAdvance.exists({ _id: documentId, orgId }))) {
+      return this.resolveMatchedPurchaseApproval(params, 'Approved', 'payments_made');
+    }
+    if (module === 'vendor_credits' && await VendorCredit.exists({ _id: documentId, orgId, managedSettlement: true })) {
+      return this.resolveMatchedPurchaseApproval(params, 'Approved', 'vendor_credits');
+    }
+
+    if (module === 'inventory_adjustments') {
+      await postInventoryAdjustment(orgId, documentId, {
+        userId: approverUser._id?.toString() || approverUser.id,
+        name: approverUser.displayName || approverUser.name || approverUser.email || 'Approver',
+        role: approverRole?.name || 'Manager / Approver'
+      });
     }
 
     request.status = 'Approved';
@@ -325,6 +377,7 @@ export class ApprovalWorkflowService {
       comments: comments || 'Verified line items, pricing, and commercial terms. Approved for execution.',
       status: 'Approved'
     });
+    if (module === 'payments_made' || module === 'vendor_credits') request.$where = { status: 'Pending' };
     await request.save();
 
     NotificationService.notifyUser({
@@ -492,7 +545,7 @@ export class ApprovalWorkflowService {
       case 'transfer_orders': {
         const to = await TransferOrder.findById(documentId);
         if (!to) throw new Error('Transfer Order not found');
-        to.status = 'In Transit';
+        to.status = 'Draft';
         (to as any).approvalStatus = 'Approved';
         await to.save();
         break;
@@ -524,21 +577,6 @@ export class ApprovalWorkflowService {
         (cn as any).approvalStatus = 'Approved';
         await cn.save();
 
-        // Re-stock returned items
-        if (cn.items && Array.isArray(cn.items)) {
-          for (const line of cn.items) {
-            if (line.item) {
-              const itemDoc = await Item.findById(line.item);
-              if (itemDoc && itemDoc.type !== 'service') {
-                const qty = Number(line.quantity || 0);
-                await Item.findByIdAndUpdate(line.item, {
-                  $inc: { stock: qty, currentStock: qty, stockQuantity: qty }
-                });
-              }
-            }
-          }
-        }
-
         const payload = {
           creditNoteId: cn._id.toString(),
           companyId: orgId,
@@ -546,7 +584,8 @@ export class ApprovalWorkflowService {
           subTotal: cn.subTotal || 0,
           taxTotal: (cn as any).taxTotal || 0,
           total: cn.total || 0,
-          creditNoteNumber: cn.creditNoteNumber
+          creditNoteNumber: cn.creditNoteNumber,
+          date: cn.creditNoteDate
         };
         await PostingEngine.handleEvent('CREDIT_NOTE_APPROVED', payload);
         break;
@@ -602,69 +641,7 @@ export class ApprovalWorkflowService {
       }
 
       case 'inventory_adjustments': {
-        const adj = await InventoryAdjustment.findById(documentId);
-        if (!adj) throw new Error('Inventory adjustment not found');
-        (adj as any).status = 'Adjusted';
-        (adj as any).approvalStatus = 'Approved';
-        await adj.save();
-
-        // Apply physical stock adjustment & StockLedger entries
-        if (adj.items && Array.isArray(adj.items)) {
-          for (const line of adj.items) {
-            const qty = Number(line.quantityAdjusted || 0);
-            const itemDoc = await Item.findById(line.item);
-            if (itemDoc) {
-              itemDoc.stock = Math.max(0, (itemDoc.stock || 0) + qty);
-              itemDoc.stockQuantity = itemDoc.stock;
-              if (itemDoc.currentStock !== undefined) itemDoc.currentStock = itemDoc.stock;
-
-              const targetWh = line.warehouse || (adj as any).warehouseId || itemDoc.defaultWarehouseId;
-              if (targetWh) {
-                if (!itemDoc.warehouseStock) itemDoc.warehouseStock = [];
-                let ws = itemDoc.warehouseStock.find((w: any) => w.warehouse?.toString() === targetWh.toString());
-                if (ws) {
-                  ws.stockOnHand = Math.max(0, (ws.stockOnHand || 0) + qty);
-                  ws.availableStock = Math.max(0, ws.stockOnHand - (ws.committedStock || 0));
-                } else {
-                  itemDoc.warehouseStock.push({
-                    warehouse: targetWh,
-                    bin: '',
-                    stockOnHand: Math.max(0, qty),
-                    committedStock: 0,
-                    availableStock: Math.max(0, qty)
-                  } as any);
-                }
-              }
-              await itemDoc.save();
-
-              const unitRate = itemDoc.costPrice || itemDoc.purchaseRate || 0;
-              await StockLedger.create({
-                companyId: orgId,
-                orgId,
-                itemId: itemDoc._id,
-                itemSku: itemDoc.sku || '',
-                itemName: itemDoc.name || '',
-                fromLocation: qty < 0 ? { type: 'STORAGE_BIN', code: targetWh || 'BIN' } : { type: 'VIRTUAL_ADJUSTMENT', code: 'Found Excess' },
-                toLocation: qty < 0 ? { type: 'SCRAP_BAY', code: 'Damaged / Discrepancy Bay' } : { type: 'STORAGE_BIN', code: targetWh || 'BIN' },
-                bucketFrom: qty < 0 ? 'ACTIVE_STORAGE_BINS' : 'FOUND_EXCESS',
-                bucketTo: qty < 0 ? 'SCRAP_BAY' : 'ACTIVE_STORAGE_BINS',
-                quantity: Math.abs(qty),
-                valuationRate: unitRate,
-                totalValuation: Math.abs(qty) * unitRate,
-                referenceDocType: 'ADJUSTMENT',
-                referenceDocNumber: (adj as any).referenceNumber || documentId,
-                actor: {
-                  userId: approverUser._id?.toString() || approverUser.id,
-                  name: approverUser.displayName || approverUser.name || approverUser.email || 'Approver',
-                  role: approverRole?.name || 'Manager / Approver'
-                },
-                timestamp: new Date()
-              }).catch((err: any) => console.warn('Could not record stock ledger for adjustment approval:', err));
-            }
-          }
-        }
-
-        await PostingEngine.handleEvent('INVENTORY_ADJUSTMENT', { adjustmentId: adj._id.toString(), companyId: orgId });
+        await PostingEngine.handleEvent('INVENTORY_ADJUSTMENT', { adjustmentId: documentId, companyId: orgId });
         break;
       }
 
@@ -716,8 +693,26 @@ export class ApprovalWorkflowService {
       throw new Error('Approval request not found');
     }
 
+    if (module === 'invoices' && await Invoice.exists({ _id: documentId, orgId, shipmentId: { $exists: true } })) {
+      return this.resolveShipmentInvoiceApproval(params, 'Rejected');
+    }
+    if (module === 'manual_journals') return this.resolveManualJournalApproval(params, 'Rejected');
+    if (module === 'credit_notes') return this.resolveCustomerCreditApproval(params, 'Rejected');
+    if (module === 'purchase_orders') return this.resolvePurchaseOrderApproval(params, 'Rejected');
+    if (module === 'inventory_adjustments') return this.resolveInventoryAdjustmentApproval(params, 'Rejected');
+
     if (!this.canUserApprove(request, approverUser, approverRole)) {
       throw new Error('You do not have permission to reject this transaction');
+    }
+
+    if (module === 'bills' && await Bill.exists({ _id: documentId, orgId, matchedReceiptBill: true })) {
+      return this.resolveMatchedPurchaseApproval(params, 'Rejected', 'bills');
+    }
+    if (module === 'payments_made' && (await PaymentMade.exists({ _id: documentId, orgId, managedBillSettlement: true }) || await VendorAdvance.exists({ _id: documentId, orgId }))) {
+      return this.resolveMatchedPurchaseApproval(params, 'Rejected', 'payments_made');
+    }
+    if (module === 'vendor_credits' && await VendorCredit.exists({ _id: documentId, orgId, managedSettlement: true })) {
+      return this.resolveMatchedPurchaseApproval(params, 'Rejected', 'vendor_credits');
     }
 
     request.status = 'Rejected';
@@ -734,6 +729,7 @@ export class ApprovalWorkflowService {
       comments: reason,
       status: 'Rejected'
     });
+    if (module === 'payments_made' || module === 'vendor_credits') request.$where = { status: 'Pending' };
     await request.save();
 
     NotificationService.notifyUser({
@@ -792,6 +788,265 @@ export class ApprovalWorkflowService {
         break;
     }
 
+    return request;
+  }
+
+  private static async resolveInventoryAdjustmentApproval(params: {
+    orgId: string; documentId: string; approverUser: any; approverRole: any; comments?: string; reason?: string;
+  }, verdict: 'Approved' | 'Rejected') {
+    const { orgId, documentId, approverUser, approverRole } = params;
+    const actorId = String(approverUser._id || approverUser.id || '');
+    if (!actorId) throw new Error('Verified approver is required');
+    const company = await mongoose.connection.collection<any>('companyprofiles').findOne({ _id: mongoose.isValidObjectId(orgId) ? new mongoose.Types.ObjectId(orgId) : orgId });
+    if (!company?.subdomain) throw new Error('Verified workspace subdomain is required for approval');
+    const inventory = await getEntitlementsByProduct(company.subdomain, 'inventory', false);
+    if (inventory.status !== 200 || inventory.data?.entitled !== true || inventory.data.subscription?.locked || String(inventory.data.company?.id) !== orgId || !getActiveWorkspaceProducts(inventory.data.products).includes('inventory')) throw new Error('Inventory entitlement is unavailable for adjustment approval');
+    const books = await getEntitlementsByProduct(company.subdomain, 'accounts', false);
+    const booksEnabled = books.status === 200 && books.data?.entitled === true && !books.data.subscription?.locked && String(books.data.company?.id) === orgId && getActiveWorkspaceProducts(books.data.products).includes('accounts');
+    return mongoose.connection.transaction(async session => {
+      await lockAccountingState(orgId, session);
+      const approval = await ApprovalRequest.findOne({ orgId, module: 'inventory_adjustments', entityId: documentId }).session(session);
+      const doc = await InventoryAdjustment.findOne({ _id: documentId, orgId }).session(session);
+      if (!approval || !doc) throw new Error('Scoped stock adjustment approval not found');
+      if (approval.status === verdict && doc.approvalStatus === verdict) return approval;
+      if (approval.status !== 'Pending' || !this.canUserApprove(approval, approverUser, approverRole) || doc.status !== 'Draft' || doc.approvalStatus !== 'Pending') throw new Error('Stock adjustment is no longer available for this approval');
+      if (Math.round(Number(approval.amount) * 100) !== Math.round(Number(doc.totalValue) * 100)) throw new Error('Adjustment value changed after submission');
+      const actorName = approverUser.displayName || approverUser.name || approverUser.email || actorId;
+      if (verdict === 'Approved') await postInventoryAdjustment(orgId, documentId, { userId: actorId, name: actorName, role: approverRole?.name || 'Approver' }, { session, booksEnabled });
+      else { if (!params.reason?.trim()) throw new Error('Enter a rejection reason'); doc.approvalStatus = 'Rejected'; await doc.save({ session }); }
+      approval.status = verdict; approval.approvedBy = actorId; approval.approvedByName = actorName;
+      if (verdict === 'Rejected') approval.rejectionReason = params.reason;
+      else approval.comments = params.comments || 'Approved';
+      approval.timeline.push({ action: verdict, actorId, actorName, role: approverRole?.name || 'Approver', timestamp: new Date(), comments: params.reason || params.comments || verdict, status: verdict });
+      return approval.save({ session });
+    });
+  }
+
+  private static async resolvePurchaseOrderApproval(params: {
+    orgId: string; documentId: string; approverUser: any; approverRole: any;
+    comments?: string; reason?: string;
+  }, verdict: 'Approved' | 'Rejected') {
+    const { orgId, documentId, approverUser, approverRole } = params;
+    return mongoose.connection.transaction(async session => {
+      const po = await PurchaseOrder.findOneAndUpdate({ _id: documentId, orgId },
+        { $inc: { approvalRevision: 1 } }, { session, returnDocument: 'after' });
+      const approval = await ApprovalRequest.findOne({ orgId, module: 'purchase_orders', entityId: documentId }).session(session);
+      if (!po || !approval) throw new Error('Purchase order approval not found in this workspace');
+      if (approval.status === verdict && po.approvalStatus === verdict) return approval;
+      if (!this.canUserApprove(approval, approverUser, approverRole)) throw new Error('You do not have permission to resolve this purchase order approval');
+      if (po.status !== 'Draft' || po.approvalStatus !== 'Pending' ||
+        (po as any).receiptRevision > 0 || (po as any).billRevision > 0) throw new Error('Reconcile the purchase order state before approval');
+      if (Math.round(Number(approval.amount) * 100) !== Math.round(Number(po.poType === 'Blanket' ? po.blanketDetails?.maxAmount : po.totalAmount) * 100)) throw new Error('The purchase order approval amount changed after submission');
+      const actorId = String(approverUser?._id || approverUser?.id || '');
+      if (!actorId) throw new Error('An authenticated approver is required');
+      if (verdict === 'Rejected' && !params.reason?.trim()) throw new Error('Enter a rejection reason');
+      po.status = verdict === 'Approved' ? 'Issued' : 'Draft';
+      if (verdict === 'Approved') await lockPurchasingVendor(orgId, String(po.vendorId), session, true);
+      po.approvalStatus = verdict;
+      await po.save({ session });
+      approval.status = verdict;
+      approval.approvedBy = actorId;
+      approval.approvedByName = approverUser.displayName || approverUser.name || approverUser.email || actorId;
+      const comments = (verdict === 'Approved' ? params.comments : params.reason) || verdict;
+      if (verdict === 'Approved') approval.comments = comments;
+      else approval.rejectionReason = comments;
+      approval.timeline = approval.timeline || [];
+      approval.timeline.push({ action: verdict, actorId, actorName: approval.approvedByName,
+        role: approverRole?.name || 'Approver', timestamp: new Date(), comments, status: verdict });
+      return approval.save({ session });
+    });
+  }
+
+  private static async resolveManualJournalApproval(params: {
+    orgId: string; documentId: string; approverUser: any; approverRole: any; reason?: string; comments?: string;
+  }, verdict: 'Approved' | 'Rejected') {
+    const { orgId, documentId, approverUser, approverRole } = params;
+    return mongoose.connection.transaction(async session => {
+      const approval = await ApprovalRequest.findOne({ orgId, module: 'manual_journals', entityId: documentId }).session(session);
+      if (!approval) throw new Error('Approval request not found');
+      const actorId = String(approverUser._id || approverUser.id);
+      if (approval.status === verdict && String(approval.approvedBy) === actorId) return approval;
+      if (!this.canUserApprove(approval, approverUser, approverRole)) throw new Error('This journal approval is unavailable or you do not have permission');
+      const journal = await Journal.findOne({ _id: documentId, orgId, status: 'Draft', approvalStatus: { $in: ['Pending', null] } }).session(session);
+      if (!journal) throw new Error('The journal is no longer awaiting approval');
+      if (verdict === 'Approved') {
+        const debit = journal.lineItems.reduce((sum: number, line: any) => sum + line.debits, 0);
+        const credit = journal.lineItems.reduce((sum: number, line: any) => sum + line.credits, 0);
+        if (!Number.isFinite(debit) || debit <= 0 || Math.round(debit * 100) !== Math.round(credit * 100) ||
+          journal.lineItems.some((line: any) => !line.account || !Number.isFinite(line.debits) || !Number.isFinite(line.credits) || line.debits < 0 || line.credits < 0 || (line.debits && line.credits))) {
+          throw new Error('Reconcile journal lines before approval');
+        }
+        await resolveManualJournalAccounts(orgId, journal.lineItems, session);
+        await LedgerService.postTransaction(orgId, documentId, 'Manual Journal', journal.date,
+          journal.lineItems.map((line: any) => ({ accountId: line.account, debit: line.debits, credit: line.credits, contactId: line.contact })), { session });
+        journal.status = 'Published';
+      } else if (!params.reason?.trim()) throw new Error('Enter a rejection reason');
+      journal.approvalStatus = verdict;
+      await journal.save({ session });
+      approval.status = verdict;
+      approval.approvedBy = actorId;
+      const comments = (verdict === 'Approved' ? params.comments : params.reason) || verdict;
+      if (verdict === 'Approved') approval.comments = comments;
+      else approval.rejectionReason = comments;
+      approval.timeline.push({ action: verdict, actorId, actorName: approverUser.name || approverUser.email || 'Approver',
+        role: approverRole?.name || 'Approver', timestamp: new Date(), comments, status: verdict });
+      return approval.save({ session });
+    });
+  }
+
+  private static async resolveShipmentInvoiceApproval(params: {
+    orgId: string; documentId: string; approverUser: any; approverRole: any;
+    reason?: string; comments?: string;
+  }, verdict: 'Approved' | 'Rejected') {
+    const { orgId, documentId, approverUser, approverRole } = params;
+    return mongoose.connection.transaction(async session => {
+      const approval = await ApprovalRequest.findOne({ orgId, module: 'invoices', entityId: documentId }).session(session);
+      if (!approval) throw shipmentBillingError('Approval request not found.', 404);
+      if (approval.status === verdict && String(approval.approvedBy) === String(approverUser._id || approverUser.id)) return approval;
+      if (!this.canUserApprove(approval, approverUser, approverRole)) {
+        throw shipmentBillingError('This approval is unavailable or you do not have permission.', 403);
+      }
+      const isAdmin = approverUser.isAdmin || approverUser.isWorkspaceOwner || ['Admin', 'Owner'].includes(approverUser.role);
+      if (!isAdmin && String(approval.requestedBy) === String(approverUser._id || approverUser.id)) {
+        throw shipmentBillingError('A different authorized user must review this shipment invoice.', 403);
+      }
+      const invoice = await Invoice.findOne({ _id: documentId, orgId, shipmentId: { $exists: true },
+        status: 'Pending Approval', approvalStatus: 'Pending', postingStatus: 'Draft' }).session(session);
+      if (!invoice?.salesOrderId) throw shipmentBillingError('This invoice is no longer awaiting approval.');
+      if (!await lockSalesOrderBilling(orgId, String(invoice.salesOrderId), session)) {
+        throw shipmentBillingError('The original sales order is unavailable.');
+      }
+      if (verdict === 'Approved') await postShipmentInvoice(orgId, invoice, session);
+      else {
+        if (!params.reason?.trim()) throw shipmentBillingError('Enter a rejection reason.', 400);
+        invoice.status = 'Void';
+        invoice.approvalStatus = 'Rejected';
+        invoice.rejectionReason = params.reason.trim();
+        invoice.balanceDue = 0;
+        await invoice.save({ session });
+      }
+      const actorId = String(approverUser._id || approverUser.id);
+      const actorName = approverUser.displayName || approverUser.name || approverUser.email || 'Approver';
+      const comments = (verdict === 'Approved' ? params.comments : params.reason) || verdict;
+      approval.status = verdict;
+      approval.approvedBy = actorId;
+      approval.approvedByName = actorName;
+      if (verdict === 'Approved') approval.comments = comments;
+      else approval.rejectionReason = comments;
+      approval.timeline.push({ action: verdict, actorId, actorName, role: approverRole?.name || 'Approver',
+        timestamp: new Date(), comments, status: verdict });
+      return approval.save({ session });
+    });
+  }
+
+  private static async resolveCustomerCreditApproval(params: {
+    orgId: string; documentId: string; approverUser: any; approverRole: any; reason?: string; comments?: string;
+  }, verdict: 'Approved' | 'Rejected') {
+    const { orgId, documentId, approverUser, approverRole } = params;
+    return mongoose.connection.transaction(async session => {
+      const approval = await ApprovalRequest.findOne({ orgId, module: 'credit_notes', entityId: documentId }).session(session);
+      const actorId = String(approverUser._id || approverUser.id);
+      if (!approval) throw new Error('Approval request not found');
+      if (approval.status === verdict && String(approval.approvedBy) === actorId) return approval;
+      if (approval.status !== 'Pending' || !this.canUserApprove(approval, approverUser, approverRole)) throw new Error('Credit approval is unavailable or you do not have permission');
+      const credit = await CreditNote.findOne({ _id: documentId, orgId, status: 'Draft', approvalStatus: 'Pending' }).session(session);
+      if (!credit) throw new Error('Credit is no longer awaiting approval');
+      if (verdict === 'Approved') await postCustomerCredit(orgId, credit, session);
+      else {
+        if (!params.reason?.trim()) throw new Error('Enter a rejection reason');
+        credit.approvalStatus = 'Rejected';
+      }
+      await credit.save({ session });
+      approval.status = verdict; approval.approvedBy = actorId;
+      approval.approvedByName = approverUser.name || approverUser.email || actorId;
+      const comments = (verdict === 'Approved' ? params.comments : params.reason) || verdict;
+      if (verdict === 'Approved') approval.comments = comments; else approval.rejectionReason = comments;
+      approval.timeline.push({ action: verdict, actorId, actorName: approval.approvedByName, role: approverRole?.name || 'Approver', timestamp: new Date(), comments, status: verdict });
+      return approval.save({ session });
+    });
+  }
+
+  private static async resolveMatchedPurchaseApproval(params: {
+    orgId: string; documentId: string; approverUser: any; approverRole: any;
+    reason?: string; comments?: string;
+  }, verdict: 'Approved' | 'Rejected', module: 'bills' | 'payments_made' | 'vendor_credits') {
+    const { orgId, documentId, approverUser, approverRole } = params;
+    if (module === 'payments_made') {
+      const company = await mongoose.connection.collection<any>('companyprofiles').findOne({ _id: mongoose.isValidObjectId(orgId) ? new mongoose.Types.ObjectId(orgId) : orgId });
+      if (!company?.subdomain) throw new Error('Verified workspace subdomain is required for payment approval');
+      const entitlement = await getEntitlementsByProduct(company.subdomain, 'accounts', false);
+      if (entitlement.status !== 200 || entitlement.data?.entitled !== true || entitlement.data.subscription?.locked || String(entitlement.data.company?.id) !== orgId || !hasEntitledFeature(entitlement.data.features, 'accounts-purchases-payments-made')) throw new Error('Active Books supplier-payment feature is required for approval');
+      if (approverUser.isAdmin !== true && approverUser.isWorkspaceOwner !== true && approverRole?.permissions?.books?.purchases?.payments_made?.approve !== true) throw new Error('Explicit Books supplier payment approval permission is required');
+    }
+    const request = await mongoose.connection.transaction(async session => {
+      const approval = await ApprovalRequest.findOne({
+        orgId, module, entityId: documentId, status: 'Pending'
+      }).session(session);
+      if (!approval || !this.canUserApprove(approval, approverUser, approverRole)) {
+        throw new Error('This approval is unavailable or you do not have permission');
+      }
+      if (module === 'payments_made' && await VendorAdvance.exists({ _id: documentId, orgId }).session(session)) {
+        const advance = await VendorAdvance.findOne({ _id: documentId, orgId }).session(session);
+        if (Math.round((approval.amount || 0) * 100) !== advance.baseMinor) throw new Error('Advance amount changed after submission');
+        await resolveAdvanceApproval(orgId, documentId, String(approverUser._id || approverUser.id), verdict, params.reason || params.comments || verdict, session);
+      } else if (module === 'payments_made') {
+        const payment = await PaymentMade.findOne({
+          _id: documentId, orgId, managedBillSettlement: true, status: 'Open'
+        }).session(session);
+        if (!payment) throw new Error('This payment is no longer awaiting approval');
+        if (payment.approvalAmount !== undefined && Math.round((approval.amount || 0) * 100) !== Math.round(payment.approvalAmount * 100)) throw new Error('Payment approval amount changed after submission');
+        if (verdict === 'Approved') await postMatchedVendorPayment(orgId, payment, session);
+        else { payment.status = 'Void'; payment.set('approvalStatus', 'Rejected'); payment.set('rejectionReason', params.reason); }
+        await payment.save({ session });
+      } else if (module === 'vendor_credits') {
+        const credit = await VendorCredit.findOne({
+          _id: documentId, orgId, managedSettlement: true, status: 'Draft', approvalStatus: 'Pending'
+        }).session(session);
+        if (!credit) throw new Error('This credit is no longer awaiting approval');
+        if (verdict === 'Approved') await postMatchedVendorCredit(orgId, credit, session);
+        else {
+          credit.approvalStatus = 'Rejected';
+          credit.rejectionReason = params.reason;
+          credit.set('vendorCreditKey', undefined);
+        }
+        await credit.save({ session });
+      } else {
+        const bill = await Bill.findOne({ _id: documentId, orgId, matchedReceiptBill: true, status: 'Pending Approval' }).session(session);
+        if (!bill) throw new Error('This matched bill is no longer awaiting approval');
+
+        if (verdict === 'Approved') {
+          await postMatchedVendorBill(orgId, bill, session);
+          bill.status = 'Open';
+        } else {
+          bill.status = 'Draft';
+          bill.rejectionReason = params.reason;
+          bill.set('vendorInvoiceKey', undefined);
+        }
+        bill.approvalStatus = verdict;
+        await bill.save({ session });
+      }
+
+      const actorId = approverUser._id?.toString() || approverUser.id;
+      const name = approverUser.displayName || approverUser.name || approverUser.email;
+      const comments = (verdict === 'Approved' ? params.comments : params.reason) || verdict;
+      approval.status = verdict;
+      approval.approvedBy = actorId;
+      approval.approvedByName = name;
+      if (verdict === 'Approved') approval.comments = comments;
+      else approval.rejectionReason = comments;
+      approval.timeline.push({
+        action: verdict, actorId, actorName: name, role: approverRole?.name || 'Approver',
+        timestamp: new Date(), comments, status: verdict
+      });
+      return approval.save({ session });
+    });
+    NotificationService.notifyUser({
+      orgId, recipientUserId: request.requestedBy,
+      type: verdict === 'Approved' ? 'approval_approved' : 'approval_rejected',
+      title: verdict + ': ' + (request.documentNumber || documentId),
+      message: (module === 'bills' ? 'Vendor bill ' : module === 'vendor_credits' ? 'Vendor credit ' : 'Vendor payment ') + (request.documentNumber || documentId) + ' was ' + verdict.toLowerCase() + '.',
+      module, entityId: documentId, entityNumber: request.documentNumber, link: '/books/approvals', sendEmail: true
+    }).catch(() => {});
     return request;
   }
 

@@ -6,7 +6,7 @@ import {
   updateTransferOrder, 
   deleteTransferOrder,
   dispatchTransferOrder,
-  receiveTransferOrder
+  receiveTransferOrder, recordTransferShortage
 } from '../../inventory/controllers/transferOrderController';
 
 const router = express.Router({ mergeParams: true });
@@ -22,5 +22,6 @@ router.route('/:id')
 
 router.post('/:id/dispatch', dispatchTransferOrder);
 router.post('/:id/receive', receiveTransferOrder);
+router.post('/:id/shortages', recordTransferShortage);
 
 export default router;

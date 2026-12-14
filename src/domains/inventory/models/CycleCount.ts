@@ -34,6 +34,7 @@ export interface ICycleCount extends Document {
 }
 
 const CycleCountLineSchema = new Schema({
+  countRecorded: { type: Boolean, default: false },
   item: { type: Schema.Types.ObjectId, ref: 'Product', required: true },
   itemName: { type: String, default: '' },
   sku: { type: String, default: '' },

@@ -4,7 +4,8 @@ import {
   getRecurringInvoices,
   getRecurringInvoiceById,
   updateRecurringInvoice,
-  deleteRecurringInvoice
+  deleteRecurringInvoice,
+  generateSubscriptionRenewal
 } from '../../billing/controllers/recurringInvoiceController';
 import { createDocumentEmailHandler } from '../../billing/controllers/documentEmailController';
 
@@ -15,6 +16,7 @@ router.route('/')
   .get(getRecurringInvoices);
 
 router.post('/:id/send-email', createDocumentEmailHandler('recurring_invoice'));
+router.post('/:id/generate-renewal', generateSubscriptionRenewal);
 
 router.route('/:id')
   .get(getRecurringInvoiceById)

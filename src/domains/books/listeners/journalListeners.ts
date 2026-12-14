@@ -80,6 +80,8 @@ eventBus.on(EVENTS.BILL_CREATED, async (payload: { bill: any, companyId: string 
 eventBus.on(EVENTS.PAYMENT_RECEIVED_CREATED, async (payload: { payment: any, companyId: string }) => {
   try {
     const { payment, companyId } = payload;
+    // Managed receipts already persist their complete ledger in the source transaction.
+    if (payment.settlementVersion) return;
     const totalAmount = validateDoubleEntry([
       { account: 'Cash/Bank', debits: payment.amount, credits: 0 },
       { account: 'Accounts Receivable', debits: 0, credits: payment.amount }

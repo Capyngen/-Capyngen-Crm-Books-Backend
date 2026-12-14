@@ -1,5 +1,7 @@
 import mongoose from 'mongoose';
 import Invoice from '../models/Invoice';
+import LedgerEntry from '../../books/models/LedgerEntry';
+import { lockAccountingState } from '../../books/services/accountingState';
 
 export class InvoiceConsolidationService {
     /**
@@ -7,6 +9,7 @@ export class InvoiceConsolidationService {
      * Merges multiple draft/unbilled invoices into a single Consolidated invoice for corporate clients.
      */
     static async consolidateInvoices(
+        orgId: string,
         customerId: string | mongoose.Types.ObjectId,
         invoiceIds: (string | mongoose.Types.ObjectId)[],
         createdBy: string
@@ -14,11 +17,15 @@ export class InvoiceConsolidationService {
         const session = await mongoose.startSession();
         session.startTransaction();
         try {
+            await lockAccountingState(orgId, session);
+            if (!Array.isArray(invoiceIds) || invoiceIds.length < 2 || invoiceIds.length > 100 || invoiceIds.some(id => !mongoose.isValidObjectId(id)) || new Set(invoiceIds.map(String)).size !== invoiceIds.length || !mongoose.isValidObjectId(customerId)) throw new Error('Select 2 to 100 distinct actual workspace draft invoices and their customer.');
             // Find source invoices
             const sourceInvoices = await Invoice.find({
+                orgId,
                 _id: { $in: invoiceIds },
                 customer: customerId,
                 status: 'Draft',
+                approvalStatus: { $nin: ['Pending', 'Rejected'] },
                 invoiceType: { $ne: 'Consolidated' }
             }).session(session);
 
@@ -28,6 +35,18 @@ export class InvoiceConsolidationService {
 
             if (sourceInvoices.length < 2) {
                 throw new Error('At least 2 invoices are required for consolidation.');
+            }
+            if (await LedgerEntry.exists({ orgId, transactionId: { $in: invoiceIds.map(String) }, status: 'Posted' }).session(session)) throw new Error('Posted invoices cannot be consolidated; resolve their original source correction first.');
+            const currency = sourceInvoices[0].currency;
+            if (!currency || sourceInvoices.some(invoice => invoice.currency !== currency || invoice.taxWithheldAmount)) throw new Error('Consolidation requires one actual currency and a separate review of any withholding.');
+            const selected = sourceInvoices.map(invoice => invoice.get('sourceTaxInput'));
+            let sourceTaxInput: any;
+            if (selected.some(Boolean)) {
+                if (selected.some(value => !value)) throw new Error('Complete tax selections on every draft before merging selected and unselected invoices.');
+                const identity = (value: any) => JSON.stringify(['registrationGstin', 'branchId', 'placeOfSupply', 'supplyType', 'reverseCharge', 'counterpartyStatus', 'reportingExchangeRate', 'zeroRatedPayment'].map(key => value.context?.[key] ?? null));
+                if (selected.some(value => identity(value) !== identity(selected[0]))) throw new Error('Consolidate only drafts with the same actual registration, supply treatment and reporting rate.');
+                sourceTaxInput = { context: { ...selected[0].context, evidence: sourceInvoices.map(invoice => invoice.invoiceNumber).join(', ').slice(0, 1000) },
+                    lines: selected.flatMap(value => value.lines.map((line: any) => ({ ...line, taxMasterId: line.taxMasterId || value.taxMasterId }))) };
             }
 
             // Aggregate items and totals
@@ -52,6 +71,8 @@ export class InvoiceConsolidationService {
 
             // Create the new consolidated invoice
             const consolidatedInvoice = new Invoice({
+                orgId, companyId: orgId, currency, source: sourceInvoices[0].source,
+                sourceTaxInput,
                 customer: customerId,
                 invoiceNumber: `CONSOL-${Date.now()}`,
                 invoiceDate: new Date(),

@@ -24,6 +24,10 @@ export interface IJournal extends Document {
   subTotal: number;
   total: number;
   status: 'Draft' | 'Published' | 'Void' | 'Reversed';
+  approvalStatus?: 'Draft' | 'Pending' | 'Approved' | 'Rejected';
+  executionRevision?: number;
+  reconciliationKey?: string;
+  reconciliationHash?: string;
   // Enterprise Reversal Tracking
   reversalOfId?: Types.ObjectId;
   reversedById?: Types.ObjectId;
@@ -57,6 +61,10 @@ const JournalSchema = new Schema<IJournal>(
     subTotal: { type: Number, default: 0 },
     total: { type: Number, default: 0 },
     status: { type: String, enum: ['Draft', 'Published', 'Void', 'Reversed'], default: 'Draft' },
+    approvalStatus: { type: String, enum: ['Draft', 'Pending', 'Approved', 'Rejected'], default: 'Draft' },
+    executionRevision: { type: Number, select: false },
+    reconciliationKey: String,
+    reconciliationHash: String,
     reversalOfId: { type: Schema.Types.ObjectId, ref: 'Journal' },
     reversedById: { type: Schema.Types.ObjectId, ref: 'Journal' },
     reversalReason: { type: String }
@@ -68,6 +76,7 @@ const JournalSchema = new Schema<IJournal>(
 JournalSchema.index({ orgId: 1, journalNumber: 1 }, { unique: true });
 JournalSchema.index({ orgId: 1, date: -1 });
 JournalSchema.index({ reversalOfId: 1 });
+JournalSchema.index({ orgId: 1, reconciliationKey: 1 }, { unique: true, partialFilterExpression: { reconciliationKey: { $type: 'string' } } });
 
 export const Journal = mongoose.models.Journal || mongoose.model<IJournal>('Journal', JournalSchema, 'booksjournals');
 if (!mongoose.models.BooksJournal) {

@@ -1,42 +1,47 @@
+import { reverseReturnDisposition } from '../services/ReturnDispositionReversal';
+import { getWorkspaceActor } from '../../../core/services/workspaceActor';
+import { disposeHeldReturn } from '../services/ReturnDispositionService';
+import InventoryCostLayer from '../models/InventoryCostLayer';
+import { resolveStrictOrgId } from '../../../core/utils/tenantFilter';
+import { receiptError } from '../services/receiptError';
+import { hasSerializedStock } from '../services/OutboundSerialService';
+import { authorizeSerializedReturn, getCustomerReturnSerials, receiveSerializedCustomerReturn } from '../services/SerializedCustomerReturnService';
 import { Request, Response } from 'express';
-import mongoose from 'mongoose';
 import SalesReturn from '../models/SalesReturn';
-import Item from '../models/Item';
-import StockLedger from '../models/StockLedger';
 import { buildTenantFilter } from '../../../core/utils/tenantFilter';
+import { getPagination, paginationMeta } from '../../../core/http/apiResponse';
+import { authorizeStandardReturn, getBatchReturnOptions, receiveStandardReturn } from '../services/StandardCustomerReturnService';
 
 export const getSalesReturns = async (req: Request, res: Response) => {
   try {
-    const tenantFilter = buildTenantFilter(req);
-    const { status, search, page = 1, limit = 50 } = req.query;
-
-    const filter: any = { ...tenantFilter };
-    if (status && status !== 'All') {
-      filter.status = status;
-    }
-    if (search) {
-      filter.$or = [
-        { rmaNumber: { $regex: String(search), $options: 'i' } },
-        { customerName: { $regex: String(search), $options: 'i' } },
-        { salesOrderNumber: { $regex: String(search), $options: 'i' } }
-      ];
+    const { status, search } = req.query;
+    const conditions: Record<string, unknown>[] = [buildTenantFilter(req)];
+    if (status && status !== 'All') conditions.push({ status });
+    if (typeof search === 'string' && search.trim()) {
+      const text = search.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      conditions.push({
+        $or: ['rmaNumber', 'customerName', 'salesOrderNumber'].map(field => ({
+          [field]: { $regex: text, $options: 'i' }
+        }))
+      });
     }
 
-    const skip = (Number(page) - 1) * Number(limit);
+    const filter = { $and: conditions };
+    const { page, limit, skip } = getPagination(req.query, 50);
     const [returns, total] = await Promise.all([
-      SalesReturn.find(filter).sort({ createdAt: -1 }).skip(skip).limit(Number(limit)).lean(),
+      SalesReturn.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
       SalesReturn.countDocuments(filter)
     ]);
 
     res.json({
       success: true,
       count: returns.length,
-      total,
-      data: returns
+      data: returns,
+      meta: paginationMeta(page, limit, total)
     });
   } catch (error: any) {
     console.error('Error fetching sales returns:', error);
-    res.status(500).json({ success: false, message: error.message || 'Server error' });
+    res.status(error.statusCode || 500).json({ success: false, message: error.message || 'Server error' });
   }
 };
 
@@ -50,41 +55,27 @@ export const getSalesReturnById = async (req: Request, res: Response) => {
     }
     res.json({ success: true, data: sReturn });
   } catch (error: any) {
-    res.status(500).json({ success: false, message: error.message || 'Server error' });
+    res.status(error.statusCode || 500).json({ success: false, message: error.message || 'Server error' });
   }
 };
 
 export const createSalesReturn = async (req: Request, res: Response) => {
   try {
-    const orgId = (req as any).org?._id || (req as any).user?.companyId || (req as any).headers?.['x-organization-id'] || (req as any).headers?.['x-company-id'];
-    const orgIdStr = orgId ? orgId.toString() : '';
-    const orgIdObj = (orgIdStr && mongoose.Types.ObjectId.isValid(orgIdStr)) ? new mongoose.Types.ObjectId(orgIdStr) : null;
-
-    const data = req.body;
-    if (!data.rmaNumber) {
-      const year = new Date().getFullYear();
-      const count = await SalesReturn.countDocuments({ $or: [{ orgId: orgIdStr }, { companyId: orgIdObj }] });
-      data.rmaNumber = `RMA-${year}-${String(count + 1).padStart(4, '0')}`;
+    const data = req.body || {};
+    const scope = resolveStrictOrgId(req);
+    if (!scope) throw receiptError('Organization context is required', 401);
+    if (data.serialCustody === true || await hasSerializedStock(scope, [
+      ...(Array.isArray(data.items) ? data.items : []), { item: data.item, sku: data.itemSku, name: typeof data.item === 'string' ? data.item : undefined }
+    ])) {
+      const doc = await authorizeSerializedReturn(scope, data);
+      return res.status(201).json({ success: true, data: doc });
     }
-    data.companyId = orgIdObj || orgIdStr;
-    data.orgId = orgIdStr;
-
-    // Default item if none provided
-    if (!data.items || !data.items.length) {
-      data.items = [{
-        name: data.item || 'Returned Item',
-        quantity: data.returnQty || 1,
-        condition: data.condition || 'Restockable (Good)'
-      }];
-    }
-
-    const newReturn = new SalesReturn(data);
-    await newReturn.save();
+    const newReturn = await authorizeStandardReturn(scope, data);
 
     res.status(201).json({ success: true, data: newReturn });
   } catch (error: any) {
     console.error('Error creating sales return:', error);
-    res.status(500).json({ success: false, message: error.message || 'Server error' });
+    res.status(error.statusCode || 500).json({ success: false, message: error.message || 'Server error' });
   }
 };
 
@@ -92,9 +83,13 @@ export const updateSalesReturn = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const tenantFilter = buildTenantFilter(req);
+    if (Object.keys(req.body).some(field => !['notes', 'reason'].includes(field))) {
+      throw receiptError('Only return notes and reason can be edited. Record quantities and QC through the return workflow.', 400);
+    }
+    const changes = { notes: req.body.notes, reason: req.body.reason };
     const updated = await SalesReturn.findOneAndUpdate(
-      { _id: id, ...tenantFilter },
-      { $set: req.body },
+      { _id: id, ...tenantFilter, serialCustody: { $ne: true }, receivedAt: { $exists: false } },
+      { $set: changes },
       { new: true }
     );
     if (!updated) {
@@ -102,7 +97,7 @@ export const updateSalesReturn = async (req: Request, res: Response) => {
     }
     res.json({ success: true, data: updated });
   } catch (error: any) {
-    res.status(500).json({ success: false, message: error.message || 'Server error' });
+    res.status(error.statusCode || 500).json({ success: false, message: error.message || 'Server error' });
   }
 };
 
@@ -110,13 +105,15 @@ export const deleteSalesReturn = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const tenantFilter = buildTenantFilter(req);
-    const deleted = await SalesReturn.findOneAndDelete({ _id: id, ...tenantFilter });
+    const deleted = await SalesReturn.findOneAndDelete({ _id: id, ...tenantFilter,
+      status: { $in: ['RMA Requested', 'RMA Approved'] }, receivedAt: { $exists: false }
+    });
     if (!deleted) {
       return res.status(404).json({ success: false, message: 'Sales return not found' });
     }
     res.json({ success: true, message: 'Sales return removed' });
   } catch (error: any) {
-    res.status(500).json({ success: false, message: error.message || 'Server error' });
+    res.status(error.statusCode || 500).json({ success: false, message: error.message || 'Server error' });
   }
 };
 
@@ -124,79 +121,64 @@ export const receiveAndRestock = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const tenantFilter = buildTenantFilter(req);
-    const userEmail = (req as any).user?.email || 'System';
 
     const sReturn = await SalesReturn.findOne({ _id: id, ...tenantFilter });
     if (!sReturn) {
       return res.status(404).json({ success: false, message: 'Sales return not found' });
     }
 
-    sReturn.status = 'Received & Restocked';
-    sReturn.receivedBy = userEmail;
-    sReturn.receivedAt = new Date();
-    await sReturn.save();
-
-    // If condition is Restockable, return units to Active Storage Bins (ATP Active)
-    const isRestockable = (sReturn.condition || '').toLowerCase().includes('good') ||
-                          (sReturn.condition || '').toLowerCase().includes('restockable');
-
-    if (isRestockable) {
-      const returnQty = Number(sReturn.returnQty || 1);
-      const itemFilter: any = { $or: [] };
-      if (sReturn.itemSku) itemFilter.$or.push({ sku: sReturn.itemSku });
-      if (sReturn.item && mongoose.isValidObjectId(sReturn.item)) itemFilter.$or.push({ _id: sReturn.item });
-      if (sReturn.item && typeof sReturn.item === 'string') itemFilter.$or.push({ name: sReturn.item });
-
-      if (itemFilter.$or.length > 0) {
-        const matchedItem = await Item.findOne({ $and: [tenantFilter, itemFilter] });
-        if (matchedItem) {
-          await Item.updateOne(
-            { _id: matchedItem._id },
-            {
-              $inc: {
-                stockOnHand: returnQty,
-                stock: returnQty
-              },
-              $set: { updatedAt: new Date() }
-            }
-          );
-
-          // Write Stock Ledger entry (CUSTOMER_RETURN -> STORAGE_BIN)
-          const resolvedOrgId = String(sReturn.orgId || sReturn.companyId || (req as any).org?._id || '');
-          await StockLedger.create({
-            companyId: resolvedOrgId,
-            orgId: resolvedOrgId,
-            itemId: matchedItem._id,
-            itemSku: matchedItem.sku || sReturn.itemSku || '',
-            itemName: matchedItem.name || sReturn.item || '',
-            fromLocation: { type: 'CUSTOMER', code: sReturn.customerName || 'Customer Return' },
-            toLocation: { type: 'STORAGE_BIN', code: sReturn.warehouse || 'Central Warehouse' },
-            bucketFrom: 'CUSTOMER',
-            bucketTo: 'ACTIVE_STORAGE_BINS',
-            quantity: returnQty,
-            valuationRate: matchedItem.costPrice || matchedItem.purchaseRate || 0,
-            totalValuation: returnQty * (matchedItem.costPrice || matchedItem.purchaseRate || 0),
-            referenceDocType: 'SALES_RETURN',
-            referenceDocNumber: sReturn.rmaNumber,
-            actor: {
-              userId: (req as any).user?._id || (req as any).user?.id,
-              name: userEmail,
-              role: 'QC Return Inspector'
-            },
-            timestamp: new Date()
-          }).catch((e: any) => console.warn('Could not record stock ledger for sales return:', e));
-        }
-      }
+    const scope = resolveStrictOrgId(req);
+    if (!scope) throw receiptError('Organization context is required', 401);
+    if (sReturn.serialCustody) {
+      const user = (req as any).user;
+      const actor = { userId: String(user?._id || user?.id || 'system'), name: user?.displayName || user?.name || 'Warehouse operator', role: user?.role || 'Warehouse operator' };
+      const data = await receiveSerializedCustomerReturn(scope, String(id), req.body || {}, actor);
+      return res.json({ success: true, data });
     }
-
-    res.json({
-      success: true,
-      message: isRestockable
-        ? 'Items received, inspected, and restocked into active inventory'
-        : 'Items received and routed to scrap/quarantine (not restocked)',
-      data: sReturn
+    const user = (req as any).user;
+    const data = await receiveStandardReturn(scope, String(id), req.body?.items, {
+      userId: String(user?._id || user?.id), name: user?.name || user?.email || 'Warehouse operator', role: user?.role || 'Warehouse operator'
     });
+    res.json({ success: true, data });
+
   } catch (error: any) {
-    res.status(500).json({ success: false, message: error.message || 'Server error' });
+    res.status(error.statusCode || 500).json({ success: false, message: error.message || 'Server error' });
   }
+};
+
+
+export const getSerializedRmaOptions = async (req: Request, res: Response) => {
+  try {
+    const orgId = resolveStrictOrgId(req);
+    if (!orgId) throw receiptError('Organization context is required', 401);
+    const items = await getCustomerReturnSerials(orgId, String(req.query.salesOrderId || ''));
+    const batches = await getBatchReturnOptions(orgId, String(req.query.salesOrderId || ''));
+    res.json({ success: true, data: { items, batches } });
+  } catch (error: any) { res.status(error.statusCode || 500).json({ success: false, message: error.message }); }
+};
+
+export const getHeldReturnStock = async (req: Request, res: Response) => {
+  try {
+    const { orgId } = await returnDispositionAccess(req, 'view');
+    const record = await SalesReturn.findOne({ _id: req.params.id, ...buildTenantFilter(req) }).select('dispositions').lean();
+    if (!record) throw receiptError('Return not found', 404);
+    const rows = await InventoryCostLayer.find({ orgId, sourceId: String(req.params.id), sourceType: 'CustomerReturn', custody: 'Quarantine', remainingQty: { $gt: 0 } }).populate({ path: 'itemId', match: buildTenantFilter(req), select: 'name sku' }).lean();
+    res.json({ success: true, data: { layers: rows, history: (record as any).dispositions || [] } });
+  } catch (error: any) { res.status(error.statusCode || 500).json({ success: false, message: error.message }); }
+};
+async function returnDispositionAccess(req: Request, action: string) {
+  const orgId = resolveStrictOrgId(req), actor = orgId ? await getWorkspaceActor(req, orgId) : null;
+  if (!orgId || !actor) throw receiptError('Verified workspace membership is required', 401);
+  if (!actor.isAdmin && !['fulfillment', 'sales'].some(module => actor.permissions.inventory?.[module]?.sales_returns?.[action] === true)) throw receiptError('Inventory return ' + action + ' permission is required', 403);
+  return { orgId, actor };
+}
+export const disposeReturnStock = async (req: Request, res: Response) => {
+  try { const { orgId, actor } = await returnDispositionAccess(req, 'approve');
+    res.json({ success: true, data: await disposeHeldReturn(orgId, String(req.params.id), { userId: actor.id, name: actor.name, role: actor.role }, req.body) });
+  } catch (error: any) { res.status(error.statusCode || 500).json({ success: false, message: error.message }); }
+};
+
+export const reversePhysicalDisposition = async (req: Request, res: Response) => {
+  try { const { orgId, actor } = await returnDispositionAccess(req, 'approve'); res.json({ success: true, data: await reverseReturnDisposition(orgId, String(req.params.id), String(req.params.requestId), { userId: actor.id, name: actor.name, role: actor.role }, req.body.reason) }); }
+  catch (error: any) { res.status(error.statusCode || 500).json({ success: false, message: error.message }); }
 };

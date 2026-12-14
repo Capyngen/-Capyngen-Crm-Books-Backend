@@ -61,6 +61,10 @@ export interface ICustomer extends Document {
   email?: string;
   phone?: string;
   website?: string;
+  salutation?: string;
+  mobile?: string;
+  pan?: string;
+  customFields?: { label: string; value: string }[];
   currency?: string;
   paymentTerms?: string;
   billingAddress?: IAddress;
@@ -138,6 +142,8 @@ const CustomerSchema: Schema = new Schema({
   email: { type: String },
   phone: { type: String },
   website: { type: String },
+  salutation: String, mobile: String, pan: String,
+  customFields: [{ _id: false, label: { type: String, required: true, maxlength: 100 }, value: { type: String, maxlength: 5000 } }],
   currency: { type: String },
   paymentTerms: { type: String },
   billingAddress: AddressSchema,
@@ -152,7 +158,7 @@ const CustomerSchema: Schema = new Schema({
   source: { type: String, enum: ['books', 'billing', 'inventory', 'pos', 'crm', 'system'], default: 'books', index: true },
   isActive: { type: Boolean, default: true },
   parentCustomerId: { type: String },
-  creditLimit: { type: Number, default: 0 },
+  creditLimit: { type: Number, default: 0, min: 0 },
   availableCredit: { type: Number, default: 0 },
   portalAccessStatus: { type: String, enum: ['Invited', 'Active', 'Revoked'] }
 }, { timestamps: true, optimisticConcurrency: true });

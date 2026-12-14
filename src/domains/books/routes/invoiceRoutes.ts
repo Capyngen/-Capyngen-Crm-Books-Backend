@@ -1,4 +1,6 @@
 import express from 'express';
+import { requireProduct } from '../../../core/middlewares/entitlements';
+import { reverseShipmentInvoice } from '../../billing/controllers/shipmentInvoiceController';
 import {
   createInvoice,
   getInvoices,
@@ -18,6 +20,7 @@ router.route('/')
   .get(getInvoices);
 
 router.post('/:id/send-email', sendInvoiceEmail);
+router.post('/:id/void-shipment-invoice', requireProduct('billing'), reverseShipmentInvoice);
 
 router.route('/:id')
   .get(getInvoiceById)

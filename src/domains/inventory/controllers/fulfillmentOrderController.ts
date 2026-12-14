@@ -2,39 +2,37 @@ import { Request, Response } from 'express';
 import mongoose from 'mongoose';
 import FulfillmentOrder from '../models/FulfillmentOrder';
 import SalesOrder from '../../billing/models/SalesOrder';
-import { buildTenantFilter } from '../../../core/utils/tenantFilter';
+import { hasTrackedStock } from '../services/OutboundSerialService';
+import { buildTenantFilter, resolveStrictOrgId } from '../../../core/utils/tenantFilter';
+import { getPagination, paginationMeta } from '../../../core/http/apiResponse';
 
 export const getFulfillments = async (req: Request, res: Response) => {
   try {
-    const tenantFilter = buildTenantFilter(req);
-    const { stage, priority, search, page = 1, limit = 50 } = req.query;
-
-    const filter: any = { ...tenantFilter };
-    if (stage && stage !== 'All') {
-      filter.stage = stage;
-    }
-    if (priority) {
-      filter.priority = priority;
-    }
-    if (search) {
-      filter.$or = [
-        { waveNumber: { $regex: String(search), $options: 'i' } },
-        { salesOrderNumber: { $regex: String(search), $options: 'i' } },
-        { customerName: { $regex: String(search), $options: 'i' } }
-      ];
+    const { stage, priority, search } = req.query;
+    const conditions: Record<string, unknown>[] = [buildTenantFilter(req)];
+    if (stage && stage !== 'All') conditions.push({ stage });
+    if (priority && priority !== 'All') conditions.push({ priority });
+    if (typeof search === 'string' && search.trim()) {
+      const text = search.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      conditions.push({
+        $or: ['waveNumber', 'salesOrderNumber', 'customerName'].map(field => ({
+          [field]: { $regex: text, $options: 'i' }
+        }))
+      });
     }
 
-    const skip = (Number(page) - 1) * Number(limit);
+    const filter = { $and: conditions };
+    const { page, limit, skip } = getPagination(req.query, 50);
     const [orders, total] = await Promise.all([
-      FulfillmentOrder.find(filter).sort({ createdAt: -1 }).skip(skip).limit(Number(limit)).lean(),
+      FulfillmentOrder.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
       FulfillmentOrder.countDocuments(filter)
     ]);
 
     res.json({
       success: true,
       count: orders.length,
-      total,
-      data: orders
+      data: orders,
+      meta: paginationMeta(page, limit, total)
     });
   } catch (error: any) {
     console.error('Error fetching fulfillments:', error);
@@ -71,14 +69,23 @@ export const createFulfillment = async (req: Request, res: Response) => {
     data.companyId = orgIdObj || orgIdStr;
     data.orgId = orgIdStr;
 
+    const linked = await SalesOrder.findOne({
+      ...buildTenantFilter(orgIdStr), ...(mongoose.isValidObjectId(data.salesOrderId)
+        ? { _id: data.salesOrderId } : { salesOrderNumber: data.salesOrderNumber })
+    }).select('items salesOrderNumber');
+    data.serialWorkflow = Boolean(linked && await hasTrackedStock(orgIdStr, linked.items));
+    if (data.serialWorkflow && linked) {
+      data.salesOrderId = String(linked._id);
+      data.stage = 'To Pick';
+    }
     const newOrder = new FulfillmentOrder(data);
     await newOrder.save();
 
     // Optionally update linked sales order
-    if (data.salesOrderNumber || data.salesOrderId) {
+    if (!data.serialWorkflow && (data.salesOrderNumber || data.salesOrderId)) {
       try {
         const query = data.salesOrderId ? { _id: data.salesOrderId } : { salesOrderNumber: data.salesOrderNumber };
-        await SalesOrder.updateOne(query, { $set: { fulfillmentStatus: 'Partially Fulfilled' } });
+        await SalesOrder.updateOne({ ...query, ...buildTenantFilter(orgIdStr) }, { $set: { fulfillmentStatus: 'PartiallyFulfilled' } });
       } catch (e) {
         console.warn('Could not update sales order status from fulfillment:', e);
       }
@@ -96,8 +103,8 @@ export const updateFulfillment = async (req: Request, res: Response) => {
     const { id } = req.params;
     const tenantFilter = buildTenantFilter(req);
     const updated = await FulfillmentOrder.findOneAndUpdate(
-      { _id: id, ...tenantFilter },
-      { $set: req.body },
+      { _id: id, ...tenantFilter, serialWorkflow: { $ne: true } },
+      { $set: { ...req.body, serialWorkflow: undefined } },
       { new: true }
     );
     if (!updated) {
@@ -119,6 +126,13 @@ export const advanceStage = async (req: Request, res: Response) => {
       return res.status(404).json({ success: false, message: 'Fulfillment order not found' });
     }
 
+    const orgId = resolveStrictOrgId(req);
+    if (!orgId) return res.status(401).json({ success: false, message: 'Organization context is required' });
+    const salesOrder = await SalesOrder.findOne({ ...tenantFilter, salesOrderNumber: order.salesOrderNumber }).select('items');
+    if (salesOrder && await hasTrackedStock(orgId, salesOrder.items)) {
+      return res.status(409).json({ success: false, code: 'SERIAL_PACKAGE_REQUIRED', message: 'Use Packages & Slips to allocate, pick, pack and dispatch this sales order.' });
+    }
+
     const nextStageMap: Record<string, 'To Pick' | 'Picked' | 'Packed' | 'Shipped'> = {
       'To Pick': 'Picked',
       'Picked': 'Packed',
@@ -134,7 +148,7 @@ export const advanceStage = async (req: Request, res: Response) => {
     if (nextStage === 'Shipped' && order.salesOrderNumber) {
       try {
         await SalesOrder.updateOne(
-          { salesOrderNumber: order.salesOrderNumber },
+          { ...tenantFilter, salesOrderNumber: order.salesOrderNumber },
           { $set: { fulfillmentStatus: 'Fulfilled', status: 'Fulfilled' } }
         );
       } catch (e) {

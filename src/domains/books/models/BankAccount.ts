@@ -11,7 +11,7 @@ export interface IBankAccount extends Document {
   branch?: string;
   currency: string;
   chartOfAccountId?: Types.ObjectId | string;
-  openingBalance: number;
+  openingBalance: number; openingExchangeRate?: number; openingBaseBalance?: number;
   openingBalanceDate?: Date;
   currentBalance: number;
   unreconciledBalance: number;
@@ -36,8 +36,9 @@ const BankAccountSchema = new Schema<IBankAccount>({
   ifscCode: { type: String, default: '' },
   swiftCode: { type: String, default: '' },
   branch: { type: String, default: '' },
-  currency: { type: String, default: 'INR' },
+  currency: { type: String, required: true },
   chartOfAccountId: { type: Schema.Types.Mixed },
+  openingExchangeRate: Number, openingBaseBalance: Number,
   openingBalance: { type: Number, default: 0 },
   openingBalanceDate: { type: Date, default: Date.now },
   currentBalance: { type: Number, default: 0 },

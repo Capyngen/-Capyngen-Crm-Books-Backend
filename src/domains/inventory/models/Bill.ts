@@ -1,9 +1,17 @@
+import { sourceTaxPlugin } from '../../books/services/SourceTaxPlugin';
 import mongoose, { Schema, Document } from 'mongoose';
 import './Vendor';
 import './Item';
 
 export interface IBillItem {
   itemId?: mongoose.Types.ObjectId;
+  purchaseReceiptId?: mongoose.Types.ObjectId;
+  receiptLineId?: string;
+  purchaseOrderLineId?: string;
+  matchedAmountMinor?: number; matchedSourceMinor?: number;
+  grnNumber?: string;
+  poQuantity?: number;
+  grnQuantity?: number;
   account: string;
   quantity: number;
   rate: number;
@@ -26,6 +34,16 @@ export interface IBill extends Document {
   balanceDue?: number;
   vendorId: mongoose.Types.ObjectId;
   billNumber: string;
+  vendorInvoiceNumber?: string;
+  matchedReceiptBill?: boolean;
+  reversal?: {
+    reason: string;
+    date: Date;
+    reversedBy: string;
+    reversedByName?: string;
+    ledgerEntryId: mongoose.Types.ObjectId;
+    journalId: mongoose.Types.ObjectId;
+  };
   orderNumber?: string;
   billDate: Date;
   dueDate?: Date;
@@ -66,6 +84,25 @@ const BillSchema = new Schema({
   billNumber: { type: String, required: true },
   orderNumber: { type: String },
   purchaseOrderId: { type: Schema.Types.ObjectId, ref: 'BooksPurchaseOrder' },
+  vendorInvoiceNumber: String,
+  vendorInvoiceKey: String,
+  accountingBackfillRevision: { type: Number, select: false },
+  currencyRevision: { type: Number, select: false },
+  matchedReceiptBill: Boolean,
+  matchedPostingTotalMinor: Number, baseCurrency: String,
+  settlementRevision: { type: Number, select: false },
+  reversal: {
+    type: new Schema({
+      reason: { type: String, required: true, maxlength: 500 },
+      date: { type: Date, required: true },
+      reversedBy: { type: String, required: true },
+      reversedByName: String,
+      ledgerEntryId: { type: Schema.Types.ObjectId, ref: 'LedgerEntry', required: true },
+      journalId: { type: Schema.Types.ObjectId, ref: 'Journal', required: true }
+    }, { _id: false }),
+    default: undefined
+  },
+  taxTotal: Number,
   billDate: { type: Date, required: true },
   dueDate: { type: Date },
   accountsPayable: { type: String, default: 'Accounts Payable' },
@@ -73,6 +110,13 @@ const BillSchema = new Schema({
   
   lineItems: [{
     itemId: { type: Schema.Types.ObjectId, ref: 'Product' },
+    purchaseReceiptId: Schema.Types.ObjectId,
+    receiptLineId: String,
+    purchaseOrderLineId: String,
+    matchedAmountMinor: Number, matchedSourceMinor: Number,
+    grnNumber: String,
+    poQuantity: Number,
+    grnQuantity: Number,
     account: { type: String, required: true },
     quantity: { type: Number, required: true },
     rate: { type: Number, required: true },
@@ -105,7 +149,14 @@ const BillSchema = new Schema({
   source: { type: String, enum: ['books', 'billing', 'inventory', 'pos', 'system'], default: 'books', index: true }
 }, { timestamps: true, optimisticConcurrency: true });
 
+BillSchema.plugin(sourceTaxPlugin, { kind: 'Bill' });
+
 BillSchema.index({ orgId: 1, billNumber: 1 }, { unique: true });
+BillSchema.index({ orgId: 1, vendorId: 1, vendorInvoiceKey: 1 }, {
+  unique: true,
+  partialFilterExpression: { vendorInvoiceKey: { $type: 'string' } }
+});
+BillSchema.index({ orgId: 1, purchaseOrderId: 1, status: 1 });
 
 BillSchema.pre('save', async function() {
   if (this.isNew && this.vendorId) {

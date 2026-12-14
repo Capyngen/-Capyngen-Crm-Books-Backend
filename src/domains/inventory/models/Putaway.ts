@@ -6,6 +6,8 @@ export interface IPutaway extends Document {
   putawayNumber: string;
   grnNumber: string;
   purchaseReceive?: mongoose.Types.ObjectId;
+  receiptLineId?: string;
+  warehouseId?: mongoose.Types.ObjectId;
   vendor?: mongoose.Types.ObjectId | string;
   vendorName?: string;
   item?: mongoose.Types.ObjectId | string;
@@ -31,7 +33,9 @@ const PutawaySchema: Schema = new Schema(
     orgId: { type: String, index: true },
     putawayNumber: { type: String, required: true },
     grnNumber: { type: String, default: '' },
-    purchaseReceive: { type: Schema.Types.ObjectId, ref: 'PurchaseReceive' },
+    purchaseReceive: { type: Schema.Types.ObjectId, ref: 'PurchaseReceive', index: true },
+    receiptLineId: String,
+    warehouseId: { type: Schema.Types.ObjectId, ref: 'BooksWarehouse' },
     vendor: { type: Schema.Types.Mixed },
     vendorName: { type: String, default: '' },
     item: { type: Schema.Types.Mixed },

@@ -7,10 +7,19 @@ export interface IPaymentReceived extends Document {
   currency?: string;
   exchangeRate?: number;
   baseTotal?: number;
+  baseCurrency?: string;
+  netDeposit?: number;
+  settlementVersion?: number;
+  ledgerDebitTotal?: number;
+  settlementLedgerHash?: string;
+  settlementAllocations?: import('../services/ReceiptSettlement').ReceiptAllocationSnapshot[];
   orgId?: string;
   companyId?: string;
   customer: mongoose.Types.ObjectId;
   amount: number;
+  manualRequestId?: string;
+  manualRequestHash?: string;
+  accountingBackfillRevision?: number;
   unusedAmount?: number;
   bankCharges?: number;
   paymentDate: Date;
@@ -35,7 +44,8 @@ export interface IPaymentReceived extends Document {
   attachments?: string[];
   sendThankYouNote: boolean;
   
-  status: 'Unused' | 'Partially Used' | 'Closed';
+  status: 'Unused' | 'Partially Used' | 'Closed' | 'Void';
+  reversal?: { reason: string; date: Date; actor: string; ledgerId: mongoose.Types.ObjectId };
   createdBy: string;
   source?: 'books' | 'billing' | 'inventory' | 'pos' | 'system';
 }
@@ -46,8 +56,11 @@ const PaymentReceivedSchema = new Schema<IPaymentReceived>({
   reportingTagIds: [{ type: Schema.Types.ObjectId, ref: 'ReportingTag' }],
   currency: { type: String },
   exchangeRate: { type: Number },
-  baseTotal: { type: Number },
+  baseTotal: { type: Number }, baseCurrency: String, netDeposit: Number, settlementVersion: Number, ledgerDebitTotal: Number, settlementLedgerHash: String,
+  settlementAllocations: [{ _id: false, invoiceId: String, adjustmentId: String, controlAccountId: String, carryingBase: Number, bookingBase: Number, currency: String }],
   orgId: { type: Schema.Types.Mixed, index: true },
+  manualRequestId: String, manualRequestHash: String,
+  accountingBackfillRevision: { type: Number, select: false },
   companyId: { type: Schema.Types.Mixed, index: true },
   customer: { type: Schema.Types.ObjectId, ref: 'ClientAccount', required: true },
   amount: { type: Number, min: [0, 'Amount cannot be negative'], max: 100000000000000, set: (v: number) => Math.round(v * 100) / 100, required: true },
@@ -78,11 +91,17 @@ const PaymentReceivedSchema = new Schema<IPaymentReceived>({
   
   status: { 
     type: String, 
-    enum: ['Unused', 'Partially Used', 'Closed'],
+    enum: ['Unused', 'Partially Used', 'Closed', 'Void'],
     default: 'Unused'
   },
+  reversal: new Schema({ reason: String, date: Date, actor: String, ledgerId: Schema.Types.ObjectId }, { _id: false }),
   source: { type: String, enum: ['books', 'billing', 'inventory', 'pos', 'system'], default: 'books', index: true },
   createdBy: { type: String, default: 'system' }
 }, { timestamps: true, optimisticConcurrency: true });
+
+PaymentReceivedSchema.index({ orgId: 1, manualRequestId: 1 }, {
+  unique: true, partialFilterExpression: { manualRequestId: { $type: 'string' } }
+});
+PaymentReceivedSchema.index({ orgId: 1, 'invoices.invoice': 1 });
 
 export default mongoose.models.PaymentReceived || mongoose.model<IPaymentReceived>('PaymentReceived', PaymentReceivedSchema, 'paymentsreceived');

@@ -1,4 +1,7 @@
+import { CurrencyService } from '../../books/services/currencyService';
+import ExchangeRate from '../../books/models/ExchangeRate';
 import express from 'express';
+import { customerAccess } from '../services/CustomerWorkspaceAccess';
 import {
   getCustomers,
   getCustomerById,
@@ -19,6 +22,24 @@ import {
 import { createDocumentEmailHandler } from '../controllers/documentEmailController';
 
 const router = express.Router();
+router.use(async (req, _res, next) => {
+  try {
+    const action = req.method === 'GET' ? 'view' : req.method === 'DELETE' ? 'delete' : req.method === 'POST' && req.path === '/' ? 'create' : 'edit';
+    await customerAccess(req, action);
+    if (/\/(?:statement|send-statement|send-email)$/.test(req.path)) await customerAccess(req, 'statement');
+    if (/\/portal-link$/.test(req.path)) { await customerAccess(req, 'edit'); await customerAccess(req, 'statement'); }
+    next();
+  } catch (error) { next(error); }
+});
+
+router.get('/configuration', async (req, res, next) => {
+  try {
+    const { orgId, capabilities } = await customerAccess(req, 'view');
+    const baseCurrency = await CurrencyService.getBaseCurrency(orgId);
+    const currencies = await ExchangeRate.distinct('currency', { orgId });
+    res.json({ success: true, data: { baseCurrency, currencies: [...new Set([baseCurrency, ...currencies.filter(value => /^[A-Z]{3}$/.test(value))])], capabilities } });
+  } catch (error) { next(error); }
+});
 
 router.route('/')
   .get(getCustomers)

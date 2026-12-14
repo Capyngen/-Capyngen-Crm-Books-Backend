@@ -66,15 +66,28 @@ export const normalizeHostProductSegment = (raw?: string | null): string => {
   return 'books';
 };
 
-export const normalizeEntitlementProduct = (raw?: string | null): string => {
-  const val = String(raw || '').trim().toLowerCase();
-  if (val === 'books' || val === 'accounts') return 'accounts';
-  if (val === 'billing') return 'billing';
-  if (val === 'inventory') return 'inventory';
-  if (val === 'crm' || val === 'sales') return 'sales';
-  if (val === 'hrms') return 'hrms';
-  return 'accounts';
-};
+export function parseEntitlementProduct(raw: unknown): 'accounts' | 'billing' | 'inventory' | 'sales' | 'hrms' | undefined {
+  if (typeof raw !== 'string') return undefined;
+  switch (raw.trim().toLowerCase()) {
+    case 'books':
+    case 'accounts': return 'accounts';
+    case 'crm':
+    case 'sales': return 'sales';
+    case 'billing': return 'billing';
+    case 'inventory': return 'inventory';
+    case 'hrms': return 'hrms';
+  }
+}
+
+export const normalizeEntitlementProduct = (raw?: string | null) => parseEntitlementProduct(raw) || 'accounts';
+
+export function getActiveWorkspaceProducts(products: unknown) {
+  if (!Array.isArray(products)) return [];
+  return [...new Set(products.flatMap(product => {
+    const normalized = parseEntitlementProduct(product);
+    return normalized ? [normalized] : [];
+  }))];
+}
 
 export const resolveHost = (req: Request): string => {
   // 1. Check forwarded host header ONLY if it is an actual tenant workspace domain
@@ -172,9 +185,9 @@ const requestJson = (url: string, headers: Record<string, string>): Promise<{ st
   });
 };
 
-async function fetchEntitlementsUrl(cacheKey: string, url: string): Promise<CacheEntry> {
+async function fetchEntitlementsUrl(cacheKey: string, url: string, allowStale = true): Promise<CacheEntry> {
   const hit = cache.get(cacheKey);
-  if (hit && Date.now() - hit.at < TTL_MS) {
+  if (allowStale && hit && Date.now() - hit.at < TTL_MS) {
     return hit;
   }
 
@@ -197,7 +210,7 @@ async function fetchEntitlementsUrl(cacheKey: string, url: string): Promise<Cach
     return fresh;
   } catch (err) {
     // Orinite unreachable: reuse recent good answer under 15 minutes, never invent one
-    if (hit && hit.status === 200 && Date.now() - hit.at < STALE_OK_MS) {
+    if (allowStale && hit && hit.status === 200 && Date.now() - hit.at < STALE_OK_MS) {
       return hit;
     }
     throw err;
@@ -211,18 +224,18 @@ export async function fetchEntitlements(host: string): Promise<{ status: number;
   return { status: res.status, data: res.data };
 }
 
-export async function getEntitlements(host: string): Promise<CacheEntry> {
+export async function getEntitlements(host: string, allowStale = true): Promise<CacheEntry> {
   const apiBase = (process.env.ORINITE_API_BASE || 'https://api.orinite.com/api/v1').replace(/\/+$/, '');
   const url = `${apiBase}/platform/entitlements?host=${encodeURIComponent(host)}`;
-  return fetchEntitlementsUrl(host, url);
+  return fetchEntitlementsUrl(host, url, allowStale);
 }
 
-export async function getEntitlementsByProduct(subdomain: string, product: string): Promise<CacheEntry> {
+export async function getEntitlementsByProduct(subdomain: string, product: string, allowStale = true): Promise<CacheEntry> {
   const cleanSub = subdomain.trim().toLowerCase();
   const normProd = normalizeEntitlementProduct(product);
   const apiBase = (process.env.ORINITE_API_BASE || 'https://api.orinite.com/api/v1').replace(/\/+$/, '');
   const url = `${apiBase}/platform/entitlements?subdomain=${encodeURIComponent(cleanSub)}&product=${encodeURIComponent(normProd)}`;
-  return fetchEntitlementsUrl(`${cleanSub}::${normProd}`, url);
+  return fetchEntitlementsUrl(`${cleanSub}::${normProd}`, url, allowStale);
 }
 
 /**
@@ -234,42 +247,32 @@ export async function getMergedFinanceEntitlements(subdomain: string, currentPro
   const primaryProd = normalizeEntitlementProduct(currentProduct);
   const primary = await getEntitlementsByProduct(subdomain, primaryProd);
   const primaryData = primary.data;
-
-  if (!primaryData || primary.status !== 200) {
-    return {
-      status: primary.status,
-      current: primaryData,
-      modules: primaryData?.modules || [],
-      features: primaryData?.features || [],
-      products: primaryData?.products || [],
-    };
-  }
-
-  const financeProducts = (primaryData.products || []).filter((p) =>
-    ['accounts', 'billing', 'inventory'].includes(p)
-  );
-  const extraProducts = financeProducts.filter((p) => p !== primaryProd);
-
-  const extraResults = await Promise.allSettled(
-    extraProducts.map((prod) => getEntitlementsByProduct(subdomain, prod))
-  );
-
-  const moduleSet = new Set<string>(primaryData.modules || []);
-  const featureSet = new Set<string>(primaryData.features || []);
-
-  for (const res of extraResults) {
-    if (res.status === 'fulfilled' && res.value.status === 200 && res.value.data?.entitled) {
-      for (const m of res.value.data.modules || []) moduleSet.add(m);
-      for (const f of res.value.data.features || []) featureSet.add(f);
+  let products = getActiveWorkspaceProducts(primaryData?.products);
+  const financeProducts = ['accounts', 'billing', 'inventory'] as const;
+  const candidates = primary.status === 403 && !products.length
+    ? financeProducts.filter(product => product !== primaryProd)
+    : financeProducts.filter(product => products.includes(product) && product !== primaryProd);
+  const results = await Promise.allSettled(candidates.map(product => getEntitlementsByProduct(subdomain, product)));
+  const entitled = results.flatMap(result => result.status === 'fulfilled' && result.value.status === 200 &&
+    result.value.data?.entitled && !result.value.data.subscription?.locked ? [result.value.data] : []);
+  if (!products.length && primary.status === 403) {
+    products = getActiveWorkspaceProducts(entitled.flatMap(data => data.products || []));
+    if (!products.length && results.some(result => result.status === 'rejected')) {
+      throw new Error('Unable to resolve remaining workspace products');
     }
   }
 
+  const currentAllowed = primary.status === 200 && primaryData?.entitled &&
+    !primaryData.subscription?.locked && products.includes(primaryProd);
+  const sources = currentAllowed ? [primaryData!, ...entitled] : entitled;
   return {
     status: primary.status,
     current: primaryData,
-    modules: Array.from(moduleSet),
-    features: Array.from(featureSet),
-    products: primaryData.products || [],
+    currentAllowed: Boolean(currentAllowed),
+    workspaceLocked: Boolean(primaryData?.subscription?.locked && !entitled.length),
+    modules: [...new Set(sources.flatMap(data => data.modules || []))],
+    features: [...new Set(sources.flatMap(data => data.features || []))],
+    products
   };
 }
 
@@ -280,25 +283,17 @@ export async function getMergedFinanceEntitlements(subdomain: string, currentPro
 export async function requireEntitlement(req: Request, res: Response, next: NextFunction) {
   const host = resolveHost(req);
 
-  // In local development when not hitting a real *.orinite.com host, bypass gracefully
-  if (isLocalDevHost(host) && process.env.NODE_ENV !== 'production') {
-    (req as any).tenant = {
-      company: { id: 'dev-local', name: 'Local Development', subdomain: 'dev', status: 'Active' },
-      subscription: { status: 'active', planName: 'Enterprise', planType: 'All', expiresAt: '2099-01-01', locked: false },
-      products: ['accounts', 'billing', 'inventory'],
-      product: 'accounts',
-      entitled: true,
-      modules: ['all'],
-      features: ['all'],
-    };
-    (req as any).entitlements = (req as any).tenant;
-    return next();
-  }
+  // Local development uses verified platform entitlements too. No synthetic plan.
 
   try {
-    const { status, data } = await getEntitlements(host);
+    const { status, data } = await getEntitlements(host, ['GET', 'HEAD', 'OPTIONS'].includes(req.method));
 
     if (status === 200 && data?.entitled) {
+      const authenticatedOrg = String((req as any).org?._id || '');
+      const entitledOrg = String(data.company?.id || '');
+      if (authenticatedOrg && entitledOrg && authenticatedOrg !== entitledOrg) {
+        return res.status(403).json({ success: false, message: 'Workspace entitlement does not match the session' });
+      }
       (req as any).tenant = data;
       (req as any).entitlements = data;
       return next();
@@ -329,7 +324,7 @@ export async function requireEntitlement(req: Request, res: Response, next: Next
  */
 export const requireModule = (key: string) => (req: Request, res: Response, next: NextFunction) => {
   const tenant = (req as any).tenant;
-  if (!tenant) return next();
+  if (!tenant || tenant.entitled !== true || tenant.subscription?.locked) return res.status(403).json({ success: false, message: 'Verified active workspace entitlement is required' });
   if (tenant.modules?.includes('all') || tenant.modules?.includes(key)) {
     return next();
   }
@@ -340,26 +335,25 @@ export const requireModule = (key: string) => (req: Request, res: Response, next
  * Enforces that the requested product (e.g., 'inventory', 'accounts', 'billing')
  * is actively included in the tenant's Orinite subscribed products list.
  */
+export function workspaceHasProduct(req: Request, product: string) {
+  const tenant = (req as any).tenant;
+  const required = parseEntitlementProduct(product);
+  return Boolean(required && tenant?.entitled === true && !tenant?.subscription?.locked &&
+    getActiveWorkspaceProducts(tenant?.products).includes(required));
+}
+
 export const requireProduct = (requiredProduct: string) => (req: Request, res: Response, next: NextFunction) => {
   const tenant = (req as any).tenant;
   if (!tenant) {
     return res.status(403).json({ success: false, message: 'Workspace entitlement context missing' });
   }
-  const normalizedRequired = normalizeEntitlementProduct(requiredProduct);
-  const products: string[] = Array.isArray(tenant.products)
-    ? tenant.products.map((p: string) => normalizeEntitlementProduct(p))
-    : [];
-
   if (tenant.subscription?.locked) {
     return res.status(403).json({ success: false, message: 'Workspace subscription is locked' });
   }
-
-  if (products.includes(normalizedRequired)) {
-    return next();
-  }
-
+  if (workspaceHasProduct(req, requiredProduct)) return next();
   return res.status(403).json({
     success: false,
-    message: `Product '${requiredProduct}' is not included in your active subscription plan.`,
+    code: 'PRODUCT_NOT_ACTIVE',
+    message: 'Product ' + requiredProduct + ' is not included in your active subscription plan.'
   });
 };

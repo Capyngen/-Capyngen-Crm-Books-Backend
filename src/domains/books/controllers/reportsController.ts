@@ -1,3 +1,5 @@
+import { classifyCashFlow } from '../services/CashFlowClassification';
+import { getWorkspaceActor } from '../../../core/services/workspaceActor';
 import { AdvancedReportsService } from '../services/advancedReportsService';
 import mongoose from 'mongoose';
 import { Request, Response, NextFunction } from 'express';
@@ -748,8 +750,12 @@ export const getBalanceSheet = async (req: Request, res: Response, next: NextFun
 export const getCashFlow = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const orgId = await extractOrgId(req);
-    const data = await AdvancedReportsService.getCashFlowStatement(orgId);
-    res.status(200).json({ success: true, data });
+    const startDate = req.query.startDate ? new Date(String(req.query.startDate)) : undefined;
+    const endDate = req.query.endDate ? new Date(String(req.query.endDate)) : undefined;
+    const data = await AdvancedReportsService.getCashFlowStatement(orgId, startDate, endDate);
+    const actor = await getWorkspaceActor(req, orgId);
+    const canClassify = Boolean(actor?.isAdmin || actor?.permissions.books?.reports?.business_overview?.edit);
+    res.status(200).json({ success: true, data: { ...data, canClassify } });
   } catch (error) { next(error); }
 };
 
@@ -818,5 +824,15 @@ export const getProfitByItem = async (req: Request, res: Response, next: NextFun
     const endDate = req.query.endDate ? new Date(req.query.endDate as string) : undefined;
     const data = await AdvancedReportsService.getProfitByItem(orgId, startDate, endDate);
     res.status(200).json({ success: true, data });
+  } catch (error) { next(error); }
+};
+
+export const classifyCashFlowLine = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const orgId = await extractOrgId(req);
+    const actor = await getWorkspaceActor(req, orgId);
+    if (!actor || (!actor.isAdmin && !actor.permissions.books?.reports?.business_overview?.edit)) return res.status(403).json({ message: 'Cash-flow classification permission is required' });
+    const data = await classifyCashFlow(orgId, String(req.params.id), req.body.lineIndex, String(req.body.activityType || ''), String(req.body.reason || ''), actor.id);
+    res.json({ success: true, data });
   } catch (error) { next(error); }
 };
