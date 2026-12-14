@@ -1,4 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
+import { requestContext } from '../../context';
 import { getPagination, paginationMeta } from '../http/apiResponse';
 
 export const apiContract = (req: Request, res: Response, next: NextFunction) => {
@@ -9,6 +10,8 @@ export const apiContract = (req: Request, res: Response, next: NextFunction) => 
     // Mongoose documents may retain a transaction session. Normalize them before
     // destructuring the payload, otherwise internal state leaks into the envelope.
     if (body && typeof body.toJSON === 'function') body = body.toJSON();
+    const planLimit = res.statusCode >= 400 ? requestContext.getStore()?.planLimit : undefined;
+    if (planLimit) { res.status(403); body = { success: false, ...planLimit }; }
     const isSuccess = res.statusCode < 400 && body?.success !== false;
     const message = body?.message || (isSuccess ? 'Request successful' : 'Request failed');
     let data = body?.data;

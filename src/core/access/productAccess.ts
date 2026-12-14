@@ -30,7 +30,8 @@ export type AccessRule =
   | 'open' | 'admin'
   /** actions null: the handler checks the action itself. lookup: a list or single-record read that forms may use. */
   | { resource: string; actions: Action[] | null; lookup?: boolean }
-  | { report: string | null };
+  /** dashboard: company figures on the home page; needs the Home Dashboard plan key and access to any report. */
+  | { report: string | null; dashboard?: true };
 
 /** Resolves what a product request needs. Express matches routes case-insensitively, so this does too. */
 export function accessRule(method: string, url: string): { product: Product; rule: AccessRule } | null {
@@ -49,7 +50,7 @@ export function accessRule(method: string, url: string): { product: Product; rul
 
   if (OPEN.has(head)) return result('open');
   if (head === 'reports') return result({ report: rest[0] || null });
-  if (head === 'dashboard') return result(read ? { report: null } : 'admin');
+  if (head === 'dashboard') return result(read ? { report: null, dashboard: true } : 'admin');
   if (head === 'audit-trail') return result(read ? { report: 'activity-log' } : 'admin');
   let resource = Object.hasOwn(PATHS, head) ? PATHS[head] : undefined;
   if (!resource) return result('admin');
@@ -133,6 +134,7 @@ export function decideAccess(rule: AccessRule, product: Product, actor: Actor, p
   if (rule === 'open') return 'allowed';
   if (rule === 'admin') return actor.isAdmin ? 'allowed' : 'role';
   if ('report' in rule) {
+    if (rule.dashboard && !plan[product]?.includes(`${featurePrefix(product)}-dashboard-home`)) return 'plan';
     const own = REPORTS[product];
     let candidates: Candidate[] = [];
     if (!rule.report || rule.report === 'drilldown') {
@@ -208,7 +210,8 @@ export function buildAccessMap(product: Product, actor: Actor, plan: PlanFeature
   };
   for (const name of Object.keys(REPORTS[product])) map['reports/' + name] = report(name);
   map.reports = report(null);
-  map.dashboard = { plan: true, actions: map.reports.actions };
+  // The home page itself always opens; without access it shows a plain start page instead of company figures.
+  map.dashboard = { plan: true, actions: decideAccess({ report: null, dashboard: true }, product, actor, plan, active) === 'allowed' ? ['view', 'export'] : [] };
   return map;
 }
 

@@ -1,3 +1,4 @@
+import { systemAccount } from '../../books/services/systemAccounts';
 import { validateCostAccountingDate } from './CostAccountingDate';
 import mongoose, { type ClientSession } from 'mongoose';
 import { createHash } from 'node:crypto';
@@ -9,7 +10,6 @@ import LandedCost from '../models/LandedCost';
 import { sourceBudget } from './LandedCostService';
 import { lockAccountingState } from '../../books/services/accountingState';
 import { CurrencyService } from '../../books/services/currencyService';
-import { ChartOfAccount } from '../../books/models/ChartOfAccount';
 import { LedgerService } from '../../books/services/ledgerService';
 import { scopedIdFilter } from '../../../core/utils/tenantFilter';
 const fail = (message: string, statusCode = 409) => Object.assign(new Error(message), { statusCode });
@@ -173,10 +173,7 @@ export async function applyCostCorrection(orgId: string, id: string, actorId: st
     const lines = [{ accountId: String(doc.clearingAccountId), debit: doc.amountMinor < 0 ? -doc.amountMinor / 100 : 0, credit: doc.amountMinor > 0 ? doc.amountMinor / 100 : 0 }];
     for (const [name, amount] of totals) {
       const type = name.includes('Inventory') && name !== 'Inventory Write-off Expense' ? 'Stock Asset' : name === 'Cost of Goods Sold' ? 'Cost of Goods Sold' : 'Expense';
-      const accounts = await ChartOfAccount.find({ orgId, status: 'Active', $or: [{ systemAccountType: name }, { accountName: name, accountType: type }] }).session(session);
-      if (accounts.length > 1) throw fail('Reconcile ambiguous cost correction account: ' + name);
-      const account = accounts[0] || await new ChartOfAccount({ orgId, accountName: name, accountType: type, systemAccountType: name, isSystemAccount: true }).save({ session });
-      lines.push({ accountId: String(account._id), debit: amount > 0 ? amount / 100 : 0, credit: amount < 0 ? -amount / 100 : 0 });
+      lines.push({ accountId: await systemAccount(orgId, name, type, session), debit: amount > 0 ? amount / 100 : 0, credit: amount < 0 ? -amount / 100 : 0 });
     }
     const posting = await LedgerService.postTransaction(orgId, id, 'InventoryCostCorrection', doc.date, lines, { session, currency: doc.currency });
     doc.status = 'Applied'; doc.postingId = posting._id; doc.appliedBy = actorId; doc.appliedAt = new Date(); return doc.save({ session });

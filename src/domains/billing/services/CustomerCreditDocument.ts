@@ -1,5 +1,5 @@
+import { systemAccount } from '../../books/services/systemAccounts';
 import { LedgerService } from '../../books/services/ledgerService';
-import { ChartOfAccount } from '../../books/models/ChartOfAccount';
 import { creditBaseMinor } from '../../books/services/VendorCreditCurrency';
 import { createHash } from 'node:crypto';
 import mongoose, { type ClientSession } from 'mongoose';
@@ -55,16 +55,14 @@ export async function validateCustomerCredit(orgId: string, credit: any, session
 
 export async function postCustomerCredit(orgId: string, credit: any, session: ClientSession) {
   await lockAccountingState(orgId, session);
-  const approvedBase = credit.baseTotal;
+  const submittedBase = credit.baseTotal, submittedTotal = credit.total;
   await validateCustomerCredit(orgId, credit, session);
+  // A credit submitted before base totals were recorded is comparable only in the base currency.
+  const approvedBase = submittedBase ?? (credit.exchangeRate === 1 ? submittedTotal : NaN);
   if (credit.approvalStatus === 'Pending' && Math.round(approvedBase * 100) !== Math.round(credit.baseTotal * 100)) throw fail('Credit exchange value changed after submission; reject and review the original credit');
   if (credit.total <= 0) throw fail('Issue a positive credit amount');
   if (await LedgerEntry.exists({ orgId, transactionId: String(credit._id) }).session(session)) throw fail('This credit already has an accounting posting');
-  const account = async (name: string, type: string) => {
-    const found = await ChartOfAccount.find({ orgId, status: 'Active', $or: [{ systemAccountType: name }, { accountName: name, accountType: type }] }).session(session);
-    if (found.length > 1) throw fail('Resolve ambiguous credit account mapping: ' + name);
-    return String((found[0] || await new ChartOfAccount({ orgId, accountName: name, accountType: type, systemAccountType: name, status: 'Active', isSystemAccount: true }).save({ session }))._id);
-  };
+  const account = (name: string, type: string) => systemAccount(orgId, name, type, session);
   let control = await account('Accounts Receivable', 'Accounts Receivable');
   if (credit.invoiceId) {
     const posting = await LedgerEntry.findOne({ orgId, transactionId: String(credit.invoiceId), transactionType: 'Invoice', status: 'Posted' }).session(session);

@@ -1,3 +1,4 @@
+import { systemAccount } from '../../books/services/systemAccounts';
 import VendorCredit from '../models/VendorCredit';
 import { createHash } from 'node:crypto';
 import { validateCostAccountingDate } from './CostAccountingDate';
@@ -48,13 +49,6 @@ export async function sourceBudget(orgId: string, billId: string, clearingAccoun
   const closed = new Set(closedParents.map(row => String(row._id)));
   const correctionUse = corrections.filter(row => !row.reversesLandedCostId || !closed.has(String(row.reversesLandedCostId))).reduce((sum, row) => sum + row.amountMinor, 0);
   return budget - creditedCosts - applied.reduce((sum, doc) => sum + minor(doc.totalCharges), 0) - productionUsed - correctionUse;
-}
-async function resolveCostAccount(orgId: string, type: string, name: string, session: ClientSession) {
-  const accounts = await ChartOfAccount.find({ orgId, status: 'Active', $or: [{ systemAccountType: name }, { accountName: name, accountType: type }] }).session(session || null);
-  if (accounts.length > 1) throw fail('Reconcile ambiguous cost account mapping: ' + name);
-  if (accounts[0]) return String(accounts[0]._id);
-  const account = new ChartOfAccount({ orgId, accountType: type, accountName: name, systemAccountType: name, isSystemAccount: true });
-  await account.save({ session }); return String(account._id);
 }
 
 export async function createLandedCostDraft(orgId: string, actorId: string, input: any) {
@@ -229,10 +223,10 @@ async function postAllocationAccounting(orgId: string, doc: any, date: Date, ses
       const bucket = ['Layer', 'UnbilledShipment'].includes(target.kind) ? target.custody === 'Transit' ? 'Inventory In-Transit' : 'Inventory Asset' : target.kind === 'RecognizedShipment' ? 'Cost of Goods Sold' : target.kind === 'ProductionScrap' ? 'Manufacturing Scrap Expense' : target.kind === 'SupplierReturn' ? 'Supplier Return Carrying Cost Difference' : 'Inventory Write-off Expense';
       buckets.set(bucket, (buckets.get(bucket) || 0) + target.amountMinor);
     }
-    for (const [name, value] of buckets) lines.push({ accountId: await resolveCostAccount(orgId, ['Inventory Asset', 'Inventory In-Transit'].includes(name) ? 'Stock Asset' : name === 'Cost of Goods Sold' ? 'Cost of Goods Sold' : 'Expense', name, session), debit: value / 100 });
+    for (const [name, value] of buckets) lines.push({ accountId: await systemAccount(orgId, name, ['Inventory Asset', 'Inventory In-Transit'].includes(name) ? 'Stock Asset' : name === 'Cost of Goods Sold' ? 'Cost of Goods Sold' : 'Expense', session), debit: value / 100 });
   } else {
-    if (doc.inventoryAccountingMinor) lines.push({ accountId: await resolveCostAccount(orgId, 'Stock Asset', 'Inventory Asset', session), debit: doc.inventoryAccountingMinor / 100 });
-    if (doc.expenseAccountingMinor) lines.push({ accountId: await resolveCostAccount(orgId, 'Cost of Goods Sold', 'Cost of Goods Sold', session), debit: doc.expenseAccountingMinor / 100 });
+    if (doc.inventoryAccountingMinor) lines.push({ accountId: await systemAccount(orgId, 'Inventory Asset', 'Stock Asset', session), debit: doc.inventoryAccountingMinor / 100 });
+    if (doc.expenseAccountingMinor) lines.push({ accountId: await systemAccount(orgId, 'Cost of Goods Sold', 'Cost of Goods Sold', session), debit: doc.expenseAccountingMinor / 100 });
   }
   return LedgerService.postTransaction(orgId, String(doc._id), 'LandedCost', date, lines, { session, currency: doc.currency });
 }

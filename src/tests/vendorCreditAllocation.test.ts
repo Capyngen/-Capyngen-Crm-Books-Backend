@@ -1,7 +1,8 @@
 import vendorCreditRoutes from '../domains/books/routes/vendorCreditRoutes';
 import OrganizationSettings from '../domains/books/models/OrganizationSettings';
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { mock, test } from 'node:test';
+import { superadminAnswers } from './support/superadmin';
 import express from 'express';
 import mongoose from 'mongoose';
 import { ApprovalWorkflowService } from '../core/services/ApprovalWorkflowService';
@@ -30,6 +31,7 @@ test('financial vendor credit applies, unapplies and reverses without duplicate 
   const app = express();
   app.use(express.json(), (req, _res, next) => {
     (req as any).org = { _id: req.get('x-test-org') || orgId };
+    (req as any).tenant = { entitled: true, products: ['accounts', 'billing', 'inventory'], company: { id: orgId, subdomain: 'qa-credits' }, subscription: { locked: false } };
     (req as any).user = req.get('x-test-role') === 'clerk' ? clerk : admin;
     next();
   });
@@ -54,6 +56,7 @@ test('financial vendor credit applies, unapplies and reverses without duplicate 
   };
 
   try {
+    superadminAnswers(orgId, ['accounts-purchases-vendor-credits']);
     await OrganizationSettings.create({ orgId, baseCurrency: 'INR' });
     await Promise.all([Bill.init(), VendorCredit.init(), LedgerEntry.init(), ChartOfAccount.init()]);
     await mongoose.connection.db!.createCollection('purchasereceives');
@@ -131,6 +134,10 @@ test('financial vendor credit applies, unapplies and reverses without duplicate 
     assert.equal((await call('POST', creditPath + '/reverse', { reason: 'Unauthorized' }, 'clerk')).status, 403);
     assert.equal((await call('POST', creditPath + '/reverse', { reason: 'Wrong org' }, 'admin', 'different')).status, 404);
     const original = await LedgerEntry.findOne({ orgId, transactionId: creditId }).lean();
+    // Applied amounts must be released first, so a reversal never changes a bill balance silently.
+    assert.equal((await call('POST', creditPath + '/reverse', { reason: 'Incorrect supplier credit' })).status, 409);
+    const released = await alloc('release', 'Unapply', [alternate(60)]);
+    assert.equal(released.status, 200, JSON.stringify(released.body));
     const [reverse, repeat] = await Promise.all([
       call('POST', creditPath + '/reverse', { reason: 'Incorrect supplier credit' }),
       call('POST', creditPath + '/reverse', { reason: 'Incorrect supplier credit' })
@@ -149,10 +156,10 @@ test('financial vendor credit applies, unapplies and reverses without duplicate 
       assert.equal((await call('GET', productPath)).status, 200);
       assert.equal((await call('GET', productPath + '/allocations')).status, 409);
       assert.equal((await call('GET', productPath, undefined, 'clerk')).status, 403);
-      assert.equal((await call('GET', productPath, undefined, 'admin', String(new mongoose.Types.ObjectId()))).status, 404);
+      assert.equal((await call('GET', productPath, undefined, 'admin', String(new mongoose.Types.ObjectId()))).status, 403);
     }
     assert.equal(detail.body.data.ledgerEntries.length, 2);
-    assert.equal(detail.body.data.allocationHistory.length, 4);
+    assert.equal(detail.body.data.allocationHistory.length, 5);
     assert.equal((await AdvancedReportsService.getVendorBalances(orgId))[0].balanceDue, 200);
 
     await ApprovalWorkflowService.setModuleRule(orgId, 'vendor_credits', { isActive: true, autoApproveBelowThreshold: false });
@@ -168,6 +175,7 @@ test('financial vendor credit applies, unapplies and reverses without duplicate 
     assert.ok(await LedgerEntry.exists({ orgId, transactionId: pending.body.data._id }));
     assert.equal((await Item.findById(item._id))?.stock, 0);
   } finally {
+    mock.restoreAll();
     await new Promise<void>(resolve => server.close(() => resolve()));
     await mongoose.connection.dropDatabase();
     await mongoose.disconnect();

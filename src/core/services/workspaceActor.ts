@@ -1,5 +1,6 @@
 ﻿import type { Request } from 'express';
 import mongoose from 'mongoose';
+import { currentPermissions } from '../access/olderRoles';
 import { UserOrganization } from '../../domains/core/models/UserOrganization';
 
 type ResourcePermissions = Record<string, boolean>;
@@ -47,5 +48,5 @@ export async function getWorkspaceActor(req: Request, orgId: string): Promise<Wo
   const assignedRole = role?.name || actor.role;
   const reserved = ['admin', 'owner', 'superadmin', 'super admin', 'super_admin', 'hradmin', 'hr_admin'];
   return { ...actor, role: isAdmin ? 'Admin' : reserved.includes(assignedRole.toLowerCase()) ? 'Workspace member' : assignedRole,
-    roleId: role?._id ? String(role._id) : undefined, isAdmin, permissions: safeStoredPermissions(role?.permissions) as WorkspacePermissions };
+    roleId: role?._id ? String(role._id) : undefined, isAdmin, permissions: currentPermissions(safeStoredPermissions(role?.permissions)) as WorkspacePermissions };
 }

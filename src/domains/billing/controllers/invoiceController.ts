@@ -162,7 +162,7 @@ export const createInvoice = async (req: Request, res: Response, next: NextFunct
 
     res.status(201).json({ success: true, data: invoice });
   } catch (error: any) {
-    require('fs').appendFileSync('d:/backend/error.log', new Date().toISOString() + ' ' + (error?.stack || error) + '\n');
+    console.error('Create invoice failed:', error?.message);
     if (error?.code === 11000) {
       return res.status(400).json({ success: false, message: 'Invoice number already exists. Please choose a different number.' });
     }

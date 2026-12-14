@@ -24,7 +24,7 @@ test('banking HTTP contracts preserve envelopes, database pagination, identity a
   // Entitlements are controlled fixtures here; live-plan browser acceptance is separate.
   let features = ['accounts-banking-accounts', 'accounts-banking-reconciliation', 'accounts-accountant-chart-of-accounts'];
   app.use(express.json(), apiContract, verifyCapyngenToken, (req: any, _res, next) => {
-    req.tenant = { features, products: ['accounts'], subscription: { locked: false } }; next();
+    req.tenant = { entitled: true, features, products: ['accounts'], subscription: { locked: false } }; next();
   });
   app.use('/api/v1/books/banking/accounts', requireFeature('accounts-banking-accounts'), bankAccountRoutes);
   app.use('/api/v1/books/reconciliation', requireFeature('accounts-banking-reconciliation'), reconciliationRoutes);
@@ -61,7 +61,7 @@ test('banking HTTP contracts preserve envelopes, database pagination, identity a
     assert.deepEqual(emptyPage.body.data, []); assert.equal(emptyPage.body.meta.totalCount, 1);
     assert.equal((await call('banking/accounts/' + bankId, 'GET', undefined, otherToken)).status, 404);
     const history = await call('accountant/opening-balances');
-    assert.equal(history.body.meta.totalCount, 0); assert.deepEqual(history.body.data, []);
+    assert.equal(history.status, 200, JSON.stringify(history.body)); assert.equal(history.body.meta.totalCount, 0); assert.deepEqual(history.body.data, []);
     const input = { bankAccountId: bankId, requestId: 'qa-http-import', statements: [
       { date: '2026-12-13', description: 'QA HTTP capital', amount: 75, bankTransactionId: 'qa-http-1' }
     ] };

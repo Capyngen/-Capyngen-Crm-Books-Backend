@@ -1,3 +1,4 @@
+import { systemAccount } from '../../books/services/systemAccounts';
 import mongoose, { type ClientSession } from 'mongoose';
 import InventoryAdjustment from '../models/InventoryAdjustment';
 import Item, { type IItem } from '../models/Item';
@@ -137,9 +138,8 @@ export async function postInventoryAdjustment(orgId: string, id: string, actor: 
     if (options.booksEnabled && (debit || credit)) {
       const accounts = await ChartOfAccount.find({ orgId, status: 'Active', accountType: { $in: ['Expense', 'Cost of Goods Sold', 'Equity'] }, $or: [{ _id: mongoose.isValidObjectId(doc.account) ? doc.account : null }, { accountName: doc.account }] }).session(session);
       if (accounts.length !== 1) throw fail('Select one actual active adjustment offset account');
-      let inventory = await ChartOfAccount.findOne({ orgId, status: 'Active', systemAccountType: 'Inventory Asset' }).session(session);
-      if (!inventory) inventory = await new ChartOfAccount({ orgId, accountName: 'Inventory Asset', accountType: 'Stock Asset', systemAccountType: 'Inventory Asset', isSystemAccount: true }).save({ session });
-      const posting = await LedgerService.postTransaction(orgId, id, 'InventoryAdjustment', date, [{ accountId: String(inventory._id), debit: debit / 100, credit: 0 }, { accountId: String(inventory._id), debit: 0, credit: credit / 100 }, { accountId: String(accounts[0]._id), debit: credit / 100, credit: 0 }, { accountId: String(accounts[0]._id), debit: 0, credit: debit / 100 }], { session });
+      const inventory = await systemAccount(orgId, 'Inventory Asset', 'Stock Asset', session);
+      const posting = await LedgerService.postTransaction(orgId, id, 'InventoryAdjustment', date, [{ accountId: inventory, debit: debit / 100, credit: 0 }, { accountId: inventory, debit: 0, credit: credit / 100 }, { accountId: String(accounts[0]._id), debit: credit / 100, credit: 0 }, { accountId: String(accounts[0]._id), debit: 0, credit: debit / 100 }], { session });
       doc.set('postingId', posting._id); doc.set('accountingStatus', 'Posted');
     } else doc.set('accountingStatus', 'Pending');
     doc.status = 'Adjusted'; doc.approvalStatus = 'Approved'; await doc.save({ session });

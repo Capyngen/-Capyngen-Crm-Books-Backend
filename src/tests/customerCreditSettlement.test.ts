@@ -7,6 +7,7 @@ import CreditNote from '../domains/billing/models/CreditNote';
 import Item from '../domains/inventory/models/Item';
 import LedgerEntry from '../domains/books/models/LedgerEntry';
 import OrganizationSettings from '../domains/books/models/OrganizationSettings';
+import { LedgerService } from '../domains/books/services/ledgerService';
 import { ChartOfAccount } from '../domains/books/models/ChartOfAccount';
 import { saveCustomerCredit } from '../domains/billing/services/CustomerCreditDocument';
 import { allocateCustomerCredit, customerCreditAvailable, unapplyCustomerCredit, refundCustomerCredit, reverseCustomerRefund, reverseCustomerCredit } from '../domains/billing/services/CustomerCreditSettlement';
@@ -23,6 +24,10 @@ test('customer credits publish, apply, refund and reverse atomically with tenant
     const customer = await Customer.create({ orgId, name: 'QA credit customer', type: 'individual' });
     const item = await Item.create({ orgId, name: 'QA credit item', sku: 'QA-CREDIT', stock: 10 });
     const invoice = await Invoice.create({ orgId, customer: customer._id, invoiceNumber: 'QA-CREDIT-INV', total: 100, balanceDue: 100, status: 'Open' });
+    const [receivable, sales] = await ChartOfAccount.create([{ orgId, accountName: 'Accounts Receivable', accountType: 'Accounts Receivable' },
+      { orgId, accountName: 'QA sales', accountType: 'Income' }]);
+    await LedgerService.postTransaction(orgId, String(invoice._id), 'Invoice', new Date(invoice.invoiceDate), [
+      { accountId: String(receivable._id), debit: 100, contactId: String(customer._id) }, { accountId: String(sales._id), credit: 100 }], { currency: 'INR' });
     const admin = { _id: String(new mongoose.Types.ObjectId()), role: 'Admin' };
     const context = { user: admin, userId: admin._id, userRole: null };
     const input = { customer: String(customer._id), creditNoteNumber: 'QA-CREDIT', requestId: 'qa-create-credit', items: [{ item: String(item._id), quantity: 1, rate: 60 }], status: 'Open', taxTotal: 0 };
@@ -43,7 +48,8 @@ test('customer credits publish, apply, refund and reverse atomically with tenant
     await unapplyCustomerCredit(orgId, id, String(invoice._id));
     await unapplyCustomerCredit(orgId, id, String(invoice._id));
     assert.equal((await Invoice.findById(invoice._id))?.balanceDue, 100);
-    const refundInput = { amount: 20, date: new Date().toISOString(), depositTo: 'Bank Account', requestId: 'QA-REFUND' };
+    const bank = await ChartOfAccount.create({ orgId, accountName: 'QA bank', accountType: 'Bank' });
+    const refundInput = { amount: 20, date: new Date().toISOString(), depositTo: String(bank._id), requestId: 'QA-REFUND' };
     await Promise.all([refundCustomerCredit(orgId, id, refundInput, 'qa'), refundCustomerCredit(orgId, id, refundInput, 'qa')]);
     assert.equal(await LedgerEntry.countDocuments({ orgId, transactionType: 'CreditNoteRefund' }), 1);
     await assert.rejects(refundCustomerCredit(orgId, id, { ...refundInput, amount: 21 }, 'qa'), /another refund/);
@@ -53,6 +59,9 @@ test('customer credits publish, apply, refund and reverse atomically with tenant
     assert.equal(await LedgerEntry.countDocuments({ orgId, transactionType: 'CreditNoteRefundReversal' }), 1);
     await allocateCustomerCredit(orgId, id);
     assert.equal((await Invoice.findById(invoice._id))?.balanceDue, 40);
+    // Applied amounts must be released first, so a reversal never changes an invoice balance silently.
+    await assert.rejects(reverseCustomerCredit(orgId, id, 'QA reverse', 'qa'), /Unapply invoice allocations/);
+    await unapplyCustomerCredit(orgId, id, String(invoice._id));
     await Promise.all([reverseCustomerCredit(orgId, id, 'QA undo credit', 'qa'), reverseCustomerCredit(orgId, id, 'QA duplicate', 'qa')]);
     assert.equal((await Invoice.findById(invoice._id))?.balanceDue, 100);
     assert.equal((await CreditNote.findById(id))?.status, 'Void');

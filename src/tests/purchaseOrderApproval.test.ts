@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import mongoose from 'mongoose';
 import PurchaseOrder from '../domains/inventory/models/PurchaseOrder';
+import Item from '../domains/inventory/models/Item';
+import OrganizationSettings from '../domains/books/models/OrganizationSettings';
 import Vendor from '../domains/inventory/models/Vendor';
 import { ApprovalRule } from '../core/models/ApprovalRule';
 import { ApprovalRequest } from '../core/models/ApprovalRequest';
@@ -14,13 +16,15 @@ test('purchase orders use configured approval, scoped atomic decisions and durab
   const orgId = String(new mongoose.Types.ObjectId());
   await mongoose.connect(uri!, { dbName: 'erp_test_po_approval_' + orgId });
   try {
+    await OrganizationSettings.create({ orgId, baseCurrency: 'INR' });
+    const item = await Item.create({ orgId, name: 'QA purchased item', sku: 'QA-PO' });
     const roleId = String(new mongoose.Types.ObjectId());
     await ApprovalRule.create({ orgId, module: 'purchase_orders', thresholdAmount: 100,
       autoApproveBelowThreshold: true, approverRoles: [roleId], isActive: true });
     const approvedVendor = await Vendor.create({ orgId, displayName: 'QA approved supplier', status: 'Active', onboardingStatus: 'Approved' });
     const make = (amount: number, extra = {}) => PurchaseOrder.create({ orgId, vendorId: approvedVendor._id,
       poNumber: 'QA-' + new mongoose.Types.ObjectId(), orderDate: new Date(), subTotal: amount,
-      totalAmount: amount, status: 'Draft', approvalStatus: 'Draft', lineItems: [], ...extra });
+      totalAmount: amount, status: 'Draft', approvalStatus: 'Draft', lineItems: [{ itemId: item._id, account: 'Inventory Asset', quantity: 1, rate: amount, amount }], ...extra });
     const creator = { user: { id: 'qa-creator', role: 'Accountant' }, userId: 'qa-creator', userRole: undefined };
     const small = await make(50);
     assert.equal((await PurchaseOrderApprovalService.requestApproval(orgId, String(small._id), creator)).approvalStatus, 'Approved');

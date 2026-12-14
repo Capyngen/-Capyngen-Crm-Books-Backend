@@ -1,10 +1,10 @@
+import { systemAccount } from '../../books/services/systemAccounts';
 import mongoose from 'mongoose';
 import { createHash } from 'node:crypto';
 import InventoryCostLayer from '../models/InventoryCostLayer';
 import InventoryCostMovement from '../models/InventoryCostMovement';
 import InventoryCostRecognition from '../models/InventoryCostRecognition';
 import Invoice from '../../billing/models/Invoice';
-import { ChartOfAccount } from '../../books/models/ChartOfAccount';
 import { LedgerService } from '../../books/services/ledgerService';
 import { lockAccountingState } from '../../books/services/accountingState';
 import { buildTenantFilter } from '../../../core/utils/tenantFilter';
@@ -66,12 +66,7 @@ export async function postReturnCostAccounting(orgId: string, returnId: string, 
     }
     if ([...remaining.values()].some(row => Math.abs(row.quantity) > 1e-8 || row.valueMinor !== 0)) throw fail('Review the original invoice or unbilled allocation for the complete returned cost layer');
     const date = new Date();
-    const account = async (name: string, type: string) => {
-      const rows = await ChartOfAccount.find({ orgId, status: 'Active', $or: [{ systemAccountType: name }, { accountName: name, accountType: type }] }).session(session);
-      if (rows.length > 1) throw fail('Reconcile ambiguous return cost account: ' + name);
-      if (rows[0]) return String(rows[0]._id);
-      return String((await new ChartOfAccount({ orgId, accountName: name, accountType: type, systemAccountType: name, isSystemAccount: true }).save({ session }))._id);
-    };
+    const account = (name: string, type: string) => systemAccount(orgId, name, type, session);
     let postingId: string | undefined;
     if (inventoryMinor || recognizedMinor) {
       const lines = [{ accountId: await account('Inventory Asset', 'Stock Asset'), debit: inventoryMinor }, { accountId: await account('Cost of Goods Sold', 'Cost of Goods Sold'), credit: recognizedMinor }];

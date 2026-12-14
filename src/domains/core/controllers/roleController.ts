@@ -3,6 +3,7 @@ import mongoose, { type ClientSession } from 'mongoose';
 import { Role } from '../models/Role';
 import { UserOrganization } from '../models/UserOrganization';
 import { requestContext } from '../../../context';
+import { currentPermissions } from '../../../core/access/olderRoles';
 import { recordAccessChange } from '../services/accessAudit';
 import { workspaceHasProduct } from '../../../core/middlewares/entitlements';
 
@@ -94,7 +95,7 @@ function respondToRoleError(error: unknown, next: NextFunction) {
 export const getRoles = async (_req: Request, res: Response, next: NextFunction) => {
   try {
     const roles = await Role.find({ orgId: workspaceId() }).sort({ name: 1 }).lean();
-    res.json({ success: true, data: roles });
+    res.json({ success: true, data: roles.map(role => ({ ...role, permissions: currentPermissions(role.permissions) })) });
   } catch (error) { next(error); }
 };
 

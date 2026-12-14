@@ -4,6 +4,7 @@
   "description": "",
   "main": "index.js",
   "scripts": {
+    "test:db": "tsx --test --test-concurrency=4 \"src/tests/*.test.ts\"",
     "start": "node dist/app.js",
     "dev": "node --max-old-space-size=4096 --max-http-header-size=500000 ./node_modules/tsx/dist/cli.mjs watch src/app.ts",
     "build": "tsc",

@@ -1,3 +1,4 @@
+import { systemAccount } from './systemAccounts';
 import { settleNativeBankLines } from './BankNativeSettlement';
 import { createHash } from 'node:crypto';
 import { CurrencyService } from './currencyService';
@@ -136,10 +137,7 @@ export async function postMatchedVendorPayment(orgId: string, payment: IPaymentM
   }
   if (charges) {
     const name = 'Bank Charges';
-    const found = await ChartOfAccount.find({ orgId, accountName: name, status: 'Active', accountType: { $in: ['Expense', 'Other Expense'] } }).session(session);
-    if (found.length > 1) throw receiptError('Resolve ambiguous bank-charge expense accounts');
-    const expense = found[0] || await new ChartOfAccount({ orgId, accountName: name, accountType: 'Expense', status: 'Active', isSystemAccount: true }).save({ session });
-    lines.push({ accountId: String(expense._id), debit: chargesBase / 100, credit: 0 });
+    lines.push({ accountId: await systemAccount(orgId, name, 'Expense', session, ['Expense', 'Other Expense']), debit: chargesBase / 100, credit: 0 });
   }
   if (bankBase + withholdingBase !== bookingTotal) lines.push(await creditFxLine(orgId, bankBase + withholdingBase - bookingTotal, false, session));
   if (bookingTotal !== currentTotal) lines.push(await creditFxLine(orgId, bookingTotal - currentTotal, true, session));

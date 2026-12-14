@@ -1,3 +1,4 @@
+import { systemAccount } from '../../books/services/systemAccounts';
 import { sourceOptionQuery } from '../services/SourceOptionQuery';
 import { reverseProduction } from '../services/ProductionReversalService';
 import InventoryChargeSource from '../models/InventoryChargeSource';
@@ -9,7 +10,6 @@ import { Request, Response, NextFunction } from 'express';
 import WorkOrder from '../models/WorkOrder';
 import Item from '../models/Item';
 import { InventoryBOMService } from '../services/InventoryBOMService';
-import { ChartOfAccount } from '../../books/models/ChartOfAccount';
 import { LedgerService } from '../../books/services/ledgerService';
 import { buildTenantFilter, resolveStrictOrgId, scopedIdFilter } from '../../../core/utils/tenantFilter';
 
@@ -102,12 +102,7 @@ export const completeWorkOrder = async (req: Request, res: Response, next: NextF
         overheads: order.get('productionTracking')?.overheads, componentPicks: order.get('productionTracking')?.componentPicks, outputSerialNumbers: order.get('productionTracking')?.outputSerialNumbers, outputBatch: order.get('productionTracking')?.outputBatch, actor: { userId: actor.id, name: actor.name, role: actor.role }, session,
       });
       if (workspaceHasProduct(req, 'books') && !assembly.laborOverheadValueMinor && assembly.materialValueMinor) {
-        const account = async (name: string, type: string) => {
-          const matches = await ChartOfAccount.find({ orgId, status: 'Active', $or: [{ systemAccountType: name }, { accountName: name, accountType: type }] }).session(session);
-          if (matches.length > 1) throw new Error('Reconcile ambiguous production account mapping: ' + name);
-          if (matches[0]) return String(matches[0]._id);
-          const created = await new ChartOfAccount({ orgId, accountName: name, accountType: type, systemAccountType: name, isSystemAccount: true }).save({ session }); return String(created._id);
-        };
+        const account = (name: string, type: string) => systemAccount(orgId, name, type, session);
         const inventory = await account('Inventory Asset', 'Stock Asset');
         const lines = [{ accountId: inventory, credit: assembly.materialValueMinor / 100 }, { accountId: inventory, debit: assembly.finishedValueMinor / 100 }];
         if (assembly.scrapValueMinor) lines.push({ accountId: await account('Manufacturing Scrap Expense', 'Expense'), debit: assembly.scrapValueMinor / 100 });

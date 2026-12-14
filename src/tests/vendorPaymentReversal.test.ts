@@ -1,6 +1,7 @@
 import OrganizationSettings from '../domains/books/models/OrganizationSettings';
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { mock, test } from 'node:test';
+import { superadminAnswers } from './support/superadmin';
 import express from 'express';
 import mongoose from 'mongoose';
 import { ApprovalWorkflowService } from '../core/services/ApprovalWorkflowService';
@@ -24,7 +25,7 @@ const mongoUri = process.env.ERP_TEST_MONGO_URI;
 test('vendor payment approval and reversal restore exact matched bill allocations', { skip: !mongoUri }, async () => {
   assert.match(mongoUri!, /^mongodb:\/\/(127\.0\.0\.1|localhost):[0-9]+\//, 'Use an isolated local MongoDB replica set');
   const orgId = new mongoose.Types.ObjectId().toString();
-  const admin = { _id: new mongoose.Types.ObjectId().toString(), role: 'Admin' };
+  const admin = { _id: new mongoose.Types.ObjectId().toString(), role: 'Admin', isAdmin: true };
   const clerk = { _id: new mongoose.Types.ObjectId().toString(), role: 'Employee' };
   await mongoose.connect(mongoUri!, { dbName: 'erp_test_vendor_payments_' + orgId });
 
@@ -52,6 +53,8 @@ test('vendor payment approval and reversal restore exact matched bill allocation
   };
 
   try {
+    superadminAnswers(orgId, ['accounts-purchases-payments-made']);
+    await mongoose.connection.collection('companyprofiles').insertOne({ _id: new mongoose.Types.ObjectId(orgId), subdomain: 'qa-payments' });
     await OrganizationSettings.create({ orgId, baseCurrency: 'INR' });
     await Promise.all([Bill.init(), PaymentMade.init(), LedgerEntry.init(), ChartOfAccount.init()]);
     await mongoose.connection.db!.createCollection('purchasereceives');
@@ -77,14 +80,15 @@ test('vendor payment approval and reversal restore exact matched bill allocation
 
     const makePayment = (number: string, amount: number, applied = amount, role = 'admin') =>
       post('/payments', {
-        vendorId: String(vendor._id), paidThrough: String(bank._id), paymentNumber: number,
+        vendorId: String(vendor._id), paidThrough: String(bank._id), paymentNumber: number, requestId: number, referenceNumber: 'QA-' + number,
         paymentMode: 'Bank Transfer', paymentDate: new Date().toISOString(), amount,
         bills: [{ billId: String(bill._id), amountApplied: applied }]
       }, role);
     const reverse = (id: string, role = 'admin', org = orgId, confirmed = true) =>
       post('/payments/' + id + '/reverse', { reason: 'Bank returned the payment', confirmed }, role, org);
 
-    assert.equal((await makePayment('MISMATCH', 61, 60)).status, 409);
+    const mismatch = await makePayment('MISMATCH', 61, 60);
+    assert.equal(mismatch.status, 409, JSON.stringify(mismatch.body));
     const first = await makePayment('PAY-ONE', 60);
     assert.equal(first.status, 201, JSON.stringify(first.body));
     assert.equal((await Bill.findById(bill._id))?.balanceDue, 190);
@@ -149,6 +153,7 @@ test('vendor payment approval and reversal restore exact matched bill allocation
     assert.equal((await Bill.findById(bill._id))?.balanceDue, 250);
 
   } finally {
+    mock.restoreAll();
     await new Promise<void>(resolve => server.close(() => resolve()));
     await mongoose.connection.dropDatabase();
     await mongoose.disconnect();

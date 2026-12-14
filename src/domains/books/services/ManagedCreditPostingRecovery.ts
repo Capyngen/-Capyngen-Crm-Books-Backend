@@ -22,7 +22,7 @@ export async function previewManagedCreditRecovery(orgId: string, id: string, se
     status: { $in: ['Open', 'Partially Paid', 'Paid'] } }).session(session ?? null) : null;
   if (!bill || credit.totalAmount > bill.totalAmount) throw fail('Reconcile the managed credit with its original vendor bill');
   const base = await CurrencyService.getBaseCurrency(orgId);
-  const sourceCurrency = credit.currency || bill.currency;
+  const sourceCurrency = credit.currency || bill.currency || base;
   const rate = sourceCurrency === base ? 1 : credit.exchangeRate;
   if (!Number.isFinite(rate) || rate! <= 0 || sourceCurrency !== base && (!Number.isFinite(credit.baseTotal) || credit.baseCurrency !== base)) throw fail('Reconcile saved original currency and exchange snapshots before recovery');
   const journals = await Journal.find({ orgId, journalNumber: 'JRN-VendorCredit-' + id, status: 'Published' }).session(session ?? null);

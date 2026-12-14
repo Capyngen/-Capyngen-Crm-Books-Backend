@@ -1,6 +1,6 @@
 import mongoose, { type ClientSession } from 'mongoose';
 import { requestContext } from '../../context';
-import { PlanQuotaService, QUOTA_RESOURCE_REGISTRY } from '../services/PlanQuotaService';
+import { PlanLimitError, PlanQuotaService, QUOTA_RESOURCE_REGISTRY } from '../services/PlanQuotaService';
 
 const keyByCollection = new Map(Object.entries(QUOTA_RESOURCE_REGISTRY).map(([key, entry]) => [entry.collection, key]));
 
@@ -15,6 +15,15 @@ export function quotaForDocument(collection: string, doc: Record<string, any>): 
 
 /** Monthly limits count by creation time, so a client-supplied createdAt must not move a record to another month. */
 const stampCreation = (doc: mongoose.Document) => { if (doc.schema.path('createdAt')) doc.set('createdAt', new Date()); };
+
+const reserve = async (orgId: string, key: string, units: number, session: ClientSession) => {
+  try { await PlanQuotaService.reserve(orgId, key, units, session); }
+  catch (error) {
+    const request = requestContext.getStore();
+    if (error instanceof PlanLimitError && request) request.planLimit = { message: error.message, code: error.code };
+    throw error;
+  }
+};
 
 type Save = (this: mongoose.Document, options?: Record<string, any>) => Promise<unknown>;
 let installed = false;
@@ -35,14 +44,14 @@ export function installQuotaGuard() {
     if (!quota || !orgId) return save.call(this, options);
     const session = (options && 'session' in options ? options.session : this.$session()) as ClientSession | null | undefined;
     if (session?.inTransaction()) {
-      await PlanQuotaService.reserve(orgId, quota.key, quota.units, session);
+      await reserve(orgId, quota.key, quota.units, session);
       stampCreation(this);
       return save.call(this, options);
     }
     if (!await PlanQuotaService.isLimited(orgId, quota.key)) return save.call(this, options);
     stampCreation(this);
     return mongoose.connection.transaction(async own => {
-      await PlanQuotaService.reserve(orgId, quota.key, quota.units, own);
+      await reserve(orgId, quota.key, quota.units, own);
       return save.call(this, { ...options, session: own });
     });
   };
@@ -62,18 +71,18 @@ export function installQuotaGuard() {
       if (doc.createdAt) doc.createdAt = new Date();
       needed.set(orgId, entry);
     }
-    const reserve = async (session: ClientSession) => {
-      for (const entry of needed.values()) await PlanQuotaService.reserve(entry.orgId, entry.key, entry.units, session);
+    const reserveAll = async (session: ClientSession) => {
+      for (const entry of needed.values()) await reserve(entry.orgId, entry.key, entry.units, session);
     };
     if (!needed.size) return insertMany.call(this, input, options);
     if (options?.session?.inTransaction()) {
-      await reserve(options.session);
+      await reserveAll(options.session);
       return insertMany.call(this, input, options);
     }
     const limited = await Promise.all([...needed.values()].map(entry => PlanQuotaService.isLimited(entry.orgId, entry.key)));
     if (!limited.includes(true)) return insertMany.call(this, input, options);
     return mongoose.connection.transaction(async own => {
-      await reserve(own);
+      await reserveAll(own);
       return insertMany.call(this, input, { ...options, session: own });
     });
   };

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Request } from 'express';
 import { accessRule, buildAccessMap, decideAccess, planPermissions, type PlanFeatures } from '../core/access/productAccess';
+import { currentPermissions } from '../core/access/olderRoles';
 import { LOOKUPS, PATHS, REPORTS, RESOURCES, type Product } from '../core/access/registry';
 import { applyLimits, type ResourceQuotaRule } from '../core/services/PlanQuotaService';
 import { quotaForDocument } from '../core/access/quotaGuard';
@@ -23,7 +24,7 @@ const decide = (actor: { isAdmin: boolean; permissions: unknown }, plan: PlanFea
 };
 
 test('a view-only invoice user sees invoices and nothing else', () => {
-  const plan = { books: ['accounts-sales-invoices', 'accounts-sales-customers', 'accounts-purchases-bills', 'accounts-reports-sales'] };
+  const plan = { books: ['accounts-sales-invoices', 'accounts-sales-customers', 'accounts-purchases-bills', 'accounts-reports-sales', 'accounts-dashboard-home'] };
   const viewer = role({ apps: { books: true }, books: { sales: { invoices: { view: true, edit: false } } } });
   assert.equal(decide(viewer, plan, 'GET', 'books/sales/invoices'), 'allowed');
   assert.equal(decide(viewer, plan, 'GET', 'books/sales/invoices' + id), 'allowed');
@@ -38,11 +39,27 @@ test('a view-only invoice user sees invoices and nothing else', () => {
   assert.equal(decide(closed, plan, 'GET', 'books/sales/invoices'), 'role');
 });
 
+test('roles saved in the older format keep exactly the access they were given', () => {
+  const plan = { books: ['accounts-banking-accounts', 'accounts-reports-sales', 'accounts-sales-invoices', 'accounts-dashboard-home'],
+    inventory: ['inventory-items-list', 'inventory-ops-multi-warehouse', 'inventory-ops-adjustments', 'inventory-fulfillment-packages'] };
+  const stored = { apps: { books: true, inventory: true }, books: { banking: { bank_accounts: { view: true } }, reports: { view: true }, sales: { quotes: true } },
+    inventory: { items: { view: true, create: true }, warehouses: { view: true }, adjustments: { view: true, create: true } } };
+  const actor = role(currentPermissions(stored));
+  for (const [method, url] of [['GET', 'books/banking/accounts'], ['GET', 'books/reports/sales-summary'], ['GET', 'books/dashboard'], ['GET', 'inventory/items'],
+    ['GET', 'inventory/warehouses' + id], ['GET', 'inventory/inventory/adjustments']]) assert.equal(decide(actor, plan, method, url), 'allowed', url);
+  for (const [method, url] of [['GET', 'books/sales/invoices'], ['POST', 'inventory/warehouses'], ['GET', 'inventory/packages']]) {
+    assert.equal(decide(actor, plan, method, url), 'role', url);
+  }
+  assert.deepEqual(stored.books.reports, { view: true });
+  assert.deepEqual(currentPermissions(actor.permissions), actor.permissions);
+});
+
 test('a feature switched off in Superadmin is closed for everyone, including administrators', () => {
   const plan = { books: ['accounts-sales-quotes'], inventory: ['inventory-fulfillment-sales-orders'] };
   assert.equal(decide(admin, plan, 'GET', 'books/sales/invoices'), 'plan');
   assert.equal(decide(admin, plan, 'POST', 'books/sales/quotes' + id + '/convert-to-invoice'), 'plan');
   assert.equal(decide(admin, plan, 'GET', 'books/reports/balance-sheet'), 'plan');
+  assert.equal(decide(admin, { books: ['accounts-reports-sales'] }, 'GET', 'books/dashboard'), 'plan');
   // Inventory has no invoice key of its own, so it cannot reopen what Books has switched off.
   assert.equal(decide(admin, plan, 'GET', 'inventory/sales/invoices'), 'plan');
   assert.equal(decide(admin, { inventory: plan.inventory }, 'GET', 'inventory/sales/invoices'), 'allowed');

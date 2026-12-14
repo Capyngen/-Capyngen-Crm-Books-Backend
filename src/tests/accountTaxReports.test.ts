@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { mock, test } from 'node:test';
 import { randomBytes } from 'node:crypto';
 import express from 'express';
 import mongoose from 'mongoose';
 import jwt from 'jsonwebtoken';
+import { superadminAnswers } from './support/superadmin';
 import taxRoutes from '../domains/books/routes/gstComplianceRoutes';
 import accountRoutes from '../domains/books/routes/chartOfAccountRoutes';
 import { verifyCapyngenToken } from '../core/middlewares/hrmsAuth';
@@ -21,7 +22,11 @@ test('account ledger and tax working papers return scoped source records without
   const previousSecret = process.env.ACCESS_TOKEN_SECRET, secret = randomBytes(48).toString('hex');
   process.env.ACCESS_TOKEN_SECRET = secret;
   await mongoose.connect(uri!, { dbName: 'erp_test_account_tax_' + orgId });
-  const app = express(); app.use(express.json(), apiContract, verifyCapyngenToken);
+  const app = express(); app.use(express.json(), apiContract, verifyCapyngenToken, (req: any, _res, next) => {
+    req.tenant = { entitled: true, products: ['accounts'], company: { id: orgId, subdomain: 'qa-tax' }, subscription: { locked: false } }; next();
+  });
+  // Tax routes ask Superadmin directly; only that answer is a fixture.
+  superadminAnswers(orgId, ['accounts-accountant-tax-compliance']);
   app.use('/api/v1/books/tax-compliance', taxRoutes); app.use('/api/v1/books/chart-of-accounts', accountRoutes);
   app.use((error: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => res.status(error.statusCode || 500).json({ message: error.message }));
   const server = app.listen(0, '127.0.0.1');
@@ -89,7 +94,7 @@ test('account ledger and tax working papers return scoped source records without
     const purchases = await call('tax-compliance/gstr-2b?month=12&year=2026');
     assert.equal(purchases.body.data.records.length, 1); assert.equal(purchases.body.data.records[0].tax, null);
     assert.equal(purchases.body.data.records[0].eligibleITC, null); assert.equal(purchases.body.data.portalStatementImported, false);
-    assert.match(purchases.body.data.records[0].portalMatchStatus, /Not reconciled/);
+    assert.match(purchases.body.data.records[0].portalMatchStatus, /No statement imported/);
     const overview = await call('tax-compliance/gstr-3b?month=12&year=2026');
     assert.equal(overview.body.data.summary.netTaxPayable, null);
     const withholding = await call('tax-compliance/tds-26q?quarter=3&year=2026');
@@ -98,6 +103,7 @@ test('account ledger and tax working papers return scoped source records without
     assert.equal((await call('tax-compliance/gstr-1?month=13')).status, 400);
     assert.equal((await call('tax-compliance/tds-26q?quarter=5')).status, 400);
   } finally {
+    mock.restoreAll();
     server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve()));
     await mongoose.connection.dropDatabase(); await mongoose.disconnect();
     if (previousSecret === undefined) delete process.env.ACCESS_TOKEN_SECRET; else process.env.ACCESS_TOKEN_SECRET = previousSecret;

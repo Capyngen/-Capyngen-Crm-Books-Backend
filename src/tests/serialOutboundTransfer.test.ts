@@ -35,6 +35,11 @@ test('serialized custody follows warehouse transfer, allocation, physical dispat
       warehouseStock: [{ warehouse: from, bin: 'SRC-A', stockOnHand: 2, availableStock: 2 }],
       serialNumbers: ['SN-1', 'SN-2'].map(serialNo => ({ warehouse: from, bin: 'SRC-A', status: 'Available', serialNo }))
     });
+    const openingCost = (costItem: { _id: unknown }, quantity: number, warehouseId: string, batchNumber?: string) =>
+      mongoose.connection.transaction(session => recordInventoryCost(orgId, String(costItem._id), {
+        key: 'qa-opening', type: 'QA reconciled opening', id: String(costItem._id), date: new Date('2026-01-01'), actorId: 'qa'
+      }, { quantity, valueMinor: quantity * 1250, warehouseId, batchNumber }, session));
+    await openingCost(item, 2, from);
     const order = await TransferOrder.create({
       orgId, transferNumber: 'QA-TRANSFER', fromWarehouse: from, toWarehouse: to,
       items: [{ item: item._id, quantity: 2, fromBin: 'SRC-A', toBin: 'DST-A', serialNumbers: ['sn-1', 'SN-2'] }]
@@ -77,11 +82,7 @@ test('serialized custody follows warehouse transfer, allocation, physical dispat
       warehouseStock: [{ warehouse: to, bin: 'DST-A', stockOnHand: 3, availableStock: 3 }],
       batches: [{ batchNo: 'LOT-1', warehouse: to, bin: 'DST-A', status: 'Active', quantity: 3 }]
     });
-    for (const [costItem, quantity, batchNumber] of [[item, 2, undefined], [batchItem, 3, 'LOT-1']] as const) {
-      await mongoose.connection.transaction(session => recordInventoryCost(orgId, String(costItem._id), {
-        key: 'qa-opening', type: 'QA reconciled opening', id: String(costItem._id), date: new Date('2026-01-01'), actorId: 'qa'
-      }, { quantity, valueMinor: quantity * 1250, batchNumber }, session));
-    }
+    await openingCost(batchItem, 3, to, 'LOT-1');
     const customer = new mongoose.Types.ObjectId();
     const sales = await SalesOrder.create({
       orgId, customer, salesOrderNumber: 'QA-SERIAL-SO', status: 'Confirmed', approvalStatus: 'Approved',
