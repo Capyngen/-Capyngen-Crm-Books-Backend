@@ -9,6 +9,7 @@ import { CrmIntegrationConfig } from '../core/models/WebhookSubscription';
 import { verifyCapyngenToken } from '../core/middlewares/hrmsAuth';
 import { normalizeEntitlementProduct, getEntitlementsByProduct } from '../core/middlewares/entitlements';
 import { resolveStrictOrgId } from '../core/utils/tenantFilter';
+import { getWorkspaceActor } from '../core/services/workspaceActor';
 
 const router = Router();
 const REPLAY_WINDOW_SECONDS = 300; // 5 minutes
@@ -85,6 +86,13 @@ const verifyCrmOrJwtAuth = async (req: Request, res: Response, next: NextFunctio
     return res.status(401).json({ success: false, message: 'CRM webhook signing secret not configured for this organization' });
   }
 
+  // The signature covers the body, not the headers. With the shared fallback secret the signed
+  // body must therefore name the workspace, or a delivery could be redirected by its header.
+  const bodyCompanyId = String(req.body?.companyId || req.body?.orgId || '').trim();
+  if (bodyCompanyId ? bodyCompanyId !== companyId : !config?.crmSigningSecret) {
+    return res.status(401).json({ success: false, message: 'Signed payload does not match the target organization' });
+  }
+
   const rawBody = (req as any).rawBody ?? JSON.stringify(req.body ?? {});
   const expected = crypto.createHmac('sha256', secret).update(`${parsed.t}.${rawBody}`).digest('hex');
 
@@ -96,21 +104,41 @@ const verifyCrmOrJwtAuth = async (req: Request, res: Response, next: NextFunctio
   next();
 };
 
-const validateIntegrationPayload = (req: Request, res: Response, next: NextFunction) => {
-  const companyId =
-    (req as any).crmVerifiedOrgId ||
-    req.body?.companyId ||
-    req.body?.orgId ||
-    req.headers?.['x-crm-org'] ||
-    req.headers?.['x-org-id'] ||
-    req.headers?.['x-company-id'];
+/**
+ * Binds the request to its verified workspace: the signed CRM organization or the session's own company.
+ * A different company named in the payload is rejected instead of being written to.
+ */
+export const validateIntegrationPayload = (req: Request, res: Response, next: NextFunction) => {
+  const companyId = (req as any).crmVerifiedOrgId || (req as any).org?._id;
   if (!companyId) {
-    return res.status(400).json({ success: false, message: 'Invalid or missing companyId or orgId' });
+    return res.status(401).json({ success: false, message: 'Verified organization context is required' });
+  }
+  if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+    return res.status(400).json({ success: false, message: 'A JSON object payload is required' });
+  }
+  if ([req.body.companyId, req.body.orgId].some(value => value && String(value) !== String(companyId))) {
+    return res.status(403).json({ success: false, message: 'The payload belongs to a different organization' });
   }
   req.body.companyId = String(companyId);
   req.body.orgId = String(companyId);
   next();
 };
+
+/** Signed CRM deliveries are trusted; a signed-in user also needs a role permission in one of the products. */
+const requireIntegrationRole = (action: 'create' | 'edit' | null, ...paths: string[]) =>
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      if ((req as any).crmVerifiedOrgId) return next();
+      const actor = await getWorkspaceActor(req, String((req as any).org?._id || ''));
+      const permissions = actor?.permissions as Record<string, any> | undefined;
+      const allowed = actor?.isAdmin || action !== null && paths.some(path => {
+        const entry = path.split('.').reduce<any>((value, key) => value?.[key], permissions);
+        return entry?.[action] === true || entry?.full === true;
+      });
+      if (allowed) return next();
+      return res.status(403).json({ success: false, message: 'Your workspace role does not allow this integration action' });
+    } catch (error) { next(error); }
+  };
 
 /**
  * Enforces that the company has at least one Finance ERP product (Books/Accounts, Billing, Inventory).
@@ -186,7 +214,7 @@ router.get('/crm/config', verifyCapyngenToken, async (req: Request, res: Respons
   }
 });
 
-router.put('/crm/config', verifyCapyngenToken, async (req: Request, res: Response) => {
+router.put('/crm/config', verifyCapyngenToken, requireIntegrationRole(null), async (req: Request, res: Response) => {
   try {
     const orgId = resolveStrictOrgId(req);
     if (!orgId) return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
@@ -224,7 +252,7 @@ router.put('/crm/config', verifyCapyngenToken, async (req: Request, res: Respons
   }
 });
 
-router.post('/crm/config', verifyCapyngenToken, async (req: Request, res: Response) => {
+router.post('/crm/config', verifyCapyngenToken, requireIntegrationRole(null), async (req: Request, res: Response) => {
   try {
     const orgId = resolveStrictOrgId(req);
     if (!orgId) return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
@@ -259,7 +287,7 @@ router.post('/crm/config', verifyCapyngenToken, async (req: Request, res: Respon
 /**
  * Endpoint for HRMS to call when Payroll is finalized.
  */
-router.post('/hrms/payroll-finalized', verifyCapyngenToken, validateIntegrationPayload, async (req: Request, res: Response) => {
+router.post('/hrms/payroll-finalized', verifyCapyngenToken, validateIntegrationPayload, requireIntegrationRole('create', 'books.accountant.manual_journals'), async (req: Request, res: Response) => {
   try {
     const { companyId, payrollMonth, totalSalary } = req.body;
     if (!totalSalary || typeof totalSalary !== 'number' || totalSalary <= 0) {
@@ -282,7 +310,7 @@ router.post('/hrms/payroll-finalized', verifyCapyngenToken, validateIntegrationP
  * Endpoint for CRM to call when a Deal is Won.
  * Supports X-CRM-Signature HMAC auth + Idempotency-Key / crmDealId deduplication.
  */
-router.post('/crm/deal-won', verifyCrmOrJwtAuth, validateIntegrationPayload, checkErpFinanceEntitlement, async (req: Request, res: Response) => {
+router.post('/crm/deal-won', verifyCrmOrJwtAuth, validateIntegrationPayload, requireIntegrationRole('create', 'books.sales.quotes', 'billing.sales.quotes'), checkErpFinanceEntitlement, async (req: Request, res: Response) => {
   try {
     const { companyId, dealName, dealAmount, crmDealId, crmClientId, currency } = req.body;
     let customerId = req.body.customerId || req.body.clientId;
@@ -384,7 +412,7 @@ router.post('/crm/deal-won', verifyCrmOrJwtAuth, validateIntegrationPayload, che
  * Endpoint for CRM to sync contacts/clients into ERP Customer directory.
  * Matches by crmClientId first, then email; enforces updatedAt freshness and inactive normalization.
  */
-router.post('/crm/contact-sync', verifyCrmOrJwtAuth, validateIntegrationPayload, checkErpFinanceEntitlement, async (req: Request, res: Response) => {
+router.post('/crm/contact-sync', verifyCrmOrJwtAuth, validateIntegrationPayload, requireIntegrationRole('create', 'books.sales.customers', 'billing.sales.customers', 'inventory.sales.customers'), checkErpFinanceEntitlement, async (req: Request, res: Response) => {
   try {
     const {
       companyId,
@@ -531,7 +559,7 @@ router.post('/crm/contact-sync', verifyCrmOrJwtAuth, validateIntegrationPayload,
 /**
  * Endpoint for HRMS to sync employees into Books / Project Timesheets directory
  */
-router.post('/hrms/employee-sync', verifyCapyngenToken, validateIntegrationPayload, async (req: Request, res: Response) => {
+router.post('/hrms/employee-sync', verifyCapyngenToken, validateIntegrationPayload, requireIntegrationRole('create', 'settings.users'), async (req: Request, res: Response) => {
   try {
     const { companyId, employeeCode, firstName, lastName, email, department, designation, costRate, billingRate } = req.body;
     if (!employeeCode || !email) {

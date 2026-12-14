@@ -32,7 +32,8 @@ export async function getWorkspaceActor(req: Request, orgId: string): Promise<Wo
   if (cached && cached.id === id && cached.orgId === orgId) return cached as typeof actor & {
     isAdmin: boolean; roleId?: string; permissions: WorkspacePermissions;
   };
-  if (user.isWorkspaceOwner === true) return { ...actor, role: 'Admin', isAdmin: true, permissions: {} as WorkspacePermissions };
+  // Workspace owners and HRMS administrators administer every product the company has.
+  if (user.isWorkspaceOwner === true || String(user.hrmsRole || '').trim().toLowerCase() === 'admin') return { ...actor, role: 'Admin', isAdmin: true, permissions: {} as WorkspacePermissions };
   const legacyAdmin = user.workspaceRoleResolved !== true && ['admin', 'owner'].includes(actor.role.toLowerCase());
   const conditions: Record<string, unknown>[] = [];
   if (mongoose.isValidObjectId(id)) conditions.push({ userId: new mongoose.Types.ObjectId(id) });

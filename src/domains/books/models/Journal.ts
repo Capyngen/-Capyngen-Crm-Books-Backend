@@ -25,6 +25,8 @@ export interface IJournal extends Document {
   total: number;
   status: 'Draft' | 'Published' | 'Void' | 'Reversed';
   approvalStatus?: 'Draft' | 'Pending' | 'Approved' | 'Rejected';
+  /** Entered by a user, as opposed to posted by the system for another document. */
+  isManual?: boolean;
   executionRevision?: number;
   reconciliationKey?: string;
   reconciliationHash?: string;
@@ -62,6 +64,7 @@ const JournalSchema = new Schema<IJournal>(
     total: { type: Number, default: 0 },
     status: { type: String, enum: ['Draft', 'Published', 'Void', 'Reversed'], default: 'Draft' },
     approvalStatus: { type: String, enum: ['Draft', 'Pending', 'Approved', 'Rejected'], default: 'Draft' },
+    isManual: { type: Boolean },
     executionRevision: { type: Number, select: false },
     reconciliationKey: String,
     reconciliationHash: String,

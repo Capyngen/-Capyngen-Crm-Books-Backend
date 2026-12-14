@@ -36,18 +36,18 @@ test('product access follows any active set and resumes after reactivation on th
 });
 
 test('removing a product preserves its role configuration and prevents use of its privileges', () => {
-  const original = { apps: { inventory: true, books: true }, inventory: { settings: { roles: { delete: true } } } };
+  const original = { apps: { inventory: true, books: true }, inventory: { settings: { documents: { delete: true } } } };
   const revised = mergeRolePermissions(request(['accounts']), {
-    apps: { books: true }, books: { settings: { roles: { view: true } } }
+    apps: { books: true }, books: { settings: { documents: { view: true } } }
   }, original);
   assert.deepEqual(revised.inventory, original.inventory);
   assert.equal(revised.apps.inventory, true);
 
   requestContext.run({ orgId: 'qa', userId: 'qa-user', permissions: revised }, () => {
-    assert.equal(statusFor(request(['accounts']), requirePermission('settings', 'roles', 'view')), 200);
-    assert.equal(statusFor(request(['accounts']), requirePermission('settings', 'roles', 'create')), 403);
-    assert.equal(statusFor(request(['accounts']), requirePermission('settings', 'roles', 'edit')), 403);
-    assert.equal(statusFor(request(['accounts']), requirePermission('settings', 'roles', 'delete')), 403);
-    assert.equal(statusFor(request(['accounts', 'inventory']), requirePermission('settings', 'roles', 'delete')), 200);
+    assert.equal(statusFor(request(['accounts']), requirePermission('settings', 'documents', 'view')), 200);
+    assert.equal(statusFor(request(['accounts']), requirePermission('settings', 'documents', 'create')), 403);
+    assert.equal(statusFor(request(['accounts']), requirePermission('settings', 'documents', 'edit')), 403);
+    assert.equal(statusFor(request(['accounts']), requirePermission('settings', 'documents', 'delete')), 403);
+    assert.equal(statusFor(request(['accounts', 'inventory']), requirePermission('settings', 'documents', 'delete')), 200);
   });
 });

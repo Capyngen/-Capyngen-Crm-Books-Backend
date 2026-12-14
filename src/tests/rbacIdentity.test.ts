@@ -39,7 +39,7 @@ test('workspace RBAC ignores spoofed identity headers, current membership overri
   try {
     const user = new mongoose.Types.ObjectId(), otherAdmin = new mongoose.Types.ObjectId();
     await mongoose.connection.collection('employees').insertMany([
-      { _id: user, companyId: new mongoose.Types.ObjectId(orgId), email: 'qa-rbac@example.invalid', role: 'Admin' },
+      { _id: user, companyId: new mongoose.Types.ObjectId(orgId), email: 'qa-rbac@example.invalid', role: 'Employee' },
       { _id: otherAdmin, companyId: new mongoose.Types.ObjectId(otherOrg), email: 'qa-rbac-admin@example.invalid', role: 'Admin' }
     ]);
     const role = await Role.create({ orgId, name: 'Admin', permissions: { books: { purchases: { vendors: { view: true, delete: 'false' } } } } });

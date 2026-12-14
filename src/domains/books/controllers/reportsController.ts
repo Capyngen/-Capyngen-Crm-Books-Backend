@@ -1,3 +1,4 @@
+import { canReadPayroll } from '../../../core/services/hrmsAccess';
 import { classifyCashFlow } from '../services/CashFlowClassification';
 import { getWorkspaceActor } from '../../../core/services/workspaceActor';
 import { AdvancedReportsService } from '../services/advancedReportsService';
@@ -137,74 +138,10 @@ export const extractOrgId = async (req: Request): Promise<string> => {
 };
 
 // ERP-grade role & privilege check for confidential payroll access
-export const checkPayrollAccess = async (req: Request): Promise<{ allowed: boolean; role: string; designation?: string }> => {
-  const db = mongoose.connection.db;
-  const currentUser = (req as any).user;
-  const rawRole = (currentUser?.role || '').trim().toLowerCase();
-
-  let userDesignationName = '';
-  if (currentUser?.designation && db) {
-    try {
-      const desigDoc = await db.collection('designations').findOne({ _id: new mongoose.Types.ObjectId(currentUser.designation) });
-      if (desigDoc) {
-        userDesignationName = (desigDoc.designationName || desigDoc.name || desigDoc.title || '').toLowerCase();
-      }
-    } catch (e) {}
-  } else if (currentUser?._id && db) {
-    try {
-      const empDoc = await db.collection('employees').findOne({ _id: new mongoose.Types.ObjectId(currentUser._id) });
-      if (empDoc?.designation) {
-        const desigDoc = await db.collection('designations').findOne({ _id: new mongoose.Types.ObjectId(empDoc.designation) });
-        if (desigDoc) {
-          userDesignationName = (desigDoc.designationName || desigDoc.name || desigDoc.title || '').toLowerCase();
-        }
-      }
-    } catch (e) {}
-  }
-
-  // Authorized roles/keywords: Admin, HR Head, HR, Senior Accountant, Accountant, Finance, CFO
-  const authorizedKeywords = [
-    'admin',
-    'superadmin',
-    'owner',
-    'hr',
-    'hr head',
-    'hr manager',
-    'hr & admin head',
-    'fr-hrm',
-    'accountant',
-    'senior accountant',
-    'sr. accountant',
-    'accounts manager',
-    'finance',
-    'finance manager',
-    'chief financial officer',
-    'cfo',
-    'payroll manager',
-    'payroll'
-  ];
-
-  // If in dev mode without token/user, default to Admin for local curl/testing, otherwise enforce
-  if (!currentUser && process.env.NODE_ENV === 'development') {
-    return { allowed: true, role: 'Admin (Dev Mode)' };
-  }
-
-  const matchesRole = authorizedKeywords.some(keyword =>
-    rawRole === keyword || rawRole.includes(keyword)
-  );
-
-  const matchesDesignation = authorizedKeywords.some(keyword =>
-    userDesignationName === keyword || userDesignationName.includes(keyword)
-  );
-
-  const allowed = matchesRole || matchesDesignation;
-
-  return {
-    allowed,
-    role: currentUser?.role || 'Employee',
-    designation: userDesignationName || undefined
-  };
-};
+export const checkPayrollAccess = async (req: Request): Promise<{ allowed: boolean; role: string }> => ({
+  allowed: await canReadPayroll(req),
+  role: (req as any).user?.role || 'Employee'
+});
 
 // Utility to process balances
 const getAccountBalances = async (orgId: string) => {

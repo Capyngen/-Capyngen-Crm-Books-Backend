@@ -67,11 +67,15 @@ export const approveLeave = async (req: Request, res: Response) => {
       return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
     }
     const { id } = req.params;
-    const approver = req.body.approvedBy || (req as any).user?.email || 'HR Admin';
+    const approver = (req as any).user?.email || (req as any).user?._id;
 
     const app = await LeaveApplication.findOne(scopedIdFilter(String(id), orgId));
     if (!app) {
       return res.status(404).json({ success: false, message: 'Leave application not found' });
+    }
+
+    if (app.status !== 'Pending') {
+      return res.status(409).json({ success: false, message: `Leave application is already ${app.status}` });
     }
 
     app.status = 'Approved';
@@ -140,16 +144,20 @@ export const rejectLeave = async (req: Request, res: Response) => {
       return res.status(401).json({ success: false, message: 'Unauthorized: Missing organization context' });
     }
     const { id } = req.params;
-    const { rejectionReason, approvedBy } = req.body;
+    const { rejectionReason } = req.body;
 
     const app = await LeaveApplication.findOne(scopedIdFilter(String(id), orgId));
     if (!app) {
       return res.status(404).json({ success: false, message: 'Leave application not found' });
     }
 
+    if (app.status !== 'Pending') {
+      return res.status(409).json({ success: false, message: `Leave application is already ${app.status}` });
+    }
+
     app.status = 'Rejected';
     app.rejectionReason = rejectionReason || 'Not approved by manager';
-    app.approvedBy = approvedBy || (req as any).user?.email || 'HR Admin';
+    app.approvedBy = (req as any).user?.email || (req as any).user?._id;
     app.approvalDate = new Date();
     await app.save();
 

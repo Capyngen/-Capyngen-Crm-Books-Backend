@@ -33,9 +33,8 @@ export const enforcePlanQuota = (resourceKey: string, deltaResolver?: (req: Requ
       }
       return next();
     } catch (err) {
-      // Fail open only if lookup itself errors unexpectedly so core availability isn't broken
       console.error('[PlanQuota] Middleware check error:', err);
-      return next();
+      return res.status(503).json({ success: false, message: 'Unable to verify your plan limit. Try again shortly.' });
     }
   };
 };

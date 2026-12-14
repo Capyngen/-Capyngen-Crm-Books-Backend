@@ -5,6 +5,9 @@ import { ChartOfAccount } from '../models/ChartOfAccount';
 import { LedgerService } from '../services/ledgerService';
 import mongoose from 'mongoose';
 import { resolveStrictOrgId } from '../../../core/utils/tenantFilter';
+import { CurrencyService } from '../services/currencyService';
+import { resolveManualJournalAccounts } from '../services/manualJournalAccounts';
+import { requestContext } from '../../../context';
 
 const getOrgId = (req: any): string => {
   const orgId = resolveStrictOrgId(req);
@@ -19,183 +22,113 @@ export const getTransactions = async (req: Request, res: Response) => {
       $or: [{ fromOrgId: orgId }, { toOrgId: orgId }]
     }).sort({ transactionDate: -1 }).lean();
 
-    res.json(transactions);
+    // Only the receiving company can approve; the server decides this so the page does not have to guess.
+    res.json(transactions.map(item => ({ ...item, canApprove: item.status === 'Pending' && item.toOrgId === orgId })));
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
   }
 };
 
+const fail = (message: string, statusCode = 400) => Object.assign(new Error(message), { statusCode });
+
 export const createTransaction = async (req: Request, res: Response) => {
   try {
     const orgId = getOrgId(req);
-    const data = req.body;
-
-    const count = await InterCompanyTransaction.countDocuments();
-    const referenceNumber = `ICT-${String(count + 1).padStart(5, '0')}`;
+    const { toOrgId, fromAccountId, toAccountId, amount, transactionDate, description } = req.body || {};
+    const value = Number(amount), date = new Date(transactionDate);
+    if (!mongoose.isValidObjectId(toOrgId) || String(toOrgId) === orgId) throw fail('Choose a different receiving organization');
+    if (!Number.isFinite(value) || value <= 0 || Math.abs(value * 100 - Math.round(value * 100)) > 0.000001) throw fail('Enter a positive amount with at most two decimals');
+    if (!Number.isFinite(+date)) throw fail('Enter a valid transaction date');
+    const currency = await CurrencyService.getBaseCurrency(orgId);
+    if (req.body.currency && String(req.body.currency).toUpperCase() !== currency) throw fail('Record inter-company transfers in the company base currency ' + currency);
+    const source = [{ account: String(fromAccountId || '') }];
+    await resolveManualJournalAccounts(orgId, source);
 
     const transaction = new InterCompanyTransaction({
-      ...data,
-      referenceNumber,
-      fromOrgId: orgId,
-      status: 'Pending'
+      toOrgId: String(toOrgId), fromAccountId: source[0].account, toAccountId, amount: value, currency,
+      transactionDate: date, description,
+      fromOrgId: orgId, status: 'Pending'
     });
-
     await transaction.save();
     res.status(201).json(transaction);
   } catch (error: any) {
-    res.status(400).json({ success: false, message: error.message });
+    res.status(error.statusCode || 400).json({ success: false, message: error.message });
   }
 };
 
+/** Runs tenant-filtered accounting work for one side of the transfer. */
+function inOrganization<T>(orgId: string, userId: string, work: () => Promise<T>) {
+  return requestContext.run({ orgId, userId, isAdmin: true }, work);
+}
+
+async function clearingAccount(orgId: string, kind: 'receivable' | 'payable', currency: string, session: mongoose.ClientSession) {
+  const receivable = kind === 'receivable';
+  const existing = await ChartOfAccount.findOne({
+    orgId, status: 'Active',
+    accountName: { $regex: receivable ? /Due From.*Affiliate|Intercompany Receivable/i : /Due To.*Parent|Due To.*Affiliate|Intercompany Payable/i }
+  }).session(session);
+  if (existing) return String(existing._id);
+  const account = await new ChartOfAccount({
+    orgId, currency, status: 'Active',
+    accountName: receivable ? 'Due From Affiliate / Subsidiary' : 'Due To Parent / Affiliate',
+    accountCode: receivable ? 'IC-REC-001' : 'IC-PAY-001',
+    accountType: receivable ? 'Other Current Asset' : 'Other Current Liability'
+  }).save({ session });
+  return String(account._id);
+}
+
+async function postSide(orgId: string, prefix: string, transaction: any, notes: string,
+  lines: { account: string; debits: number; credits: number; description: string }[], session: mongoose.ClientSession) {
+  const journal = await new Journal({
+    orgId, date: transaction.transactionDate, journalNumber: `${prefix}-${transaction._id}`, notes,
+    reportingMethod: 'accrual', currency: transaction.currency, subTotal: transaction.amount, total: transaction.amount,
+    status: 'Published', approvalStatus: 'Approved', lineItems: lines
+  }).save({ session });
+  await LedgerService.postTransaction(orgId, String(journal._id), 'Manual Journal', transaction.transactionDate,
+    lines.map(line => ({ accountId: line.account, debit: line.debits, credit: line.credits })), { session });
+  return String(journal._id);
+}
+
+/**
+ * The originating company consents by creating the transfer; the receiving company consents by approving it.
+ * Both journals and both ledger postings commit together or not at all.
+ */
 export const approveTransaction = async (req: Request, res: Response) => {
-  const session = await mongoose.startSession();
-  session.startTransaction();
   try {
+    const orgId = getOrgId(req);
+    const userId = String((req as any).user?._id || '');
     const { id } = req.params;
-    const transaction = await InterCompanyTransaction.findById(id).session(session);
-    
-    if (!transaction) throw new Error('Transaction not found');
-    if (transaction.status !== 'Pending') throw new Error('Only Pending transactions can be approved');
+    if (!mongoose.isValidObjectId(id)) throw fail('Transaction not found', 404);
+    const result = await mongoose.connection.transaction(async session => {
+      const transaction = await InterCompanyTransaction.findOne({ _id: id, $or: [{ fromOrgId: orgId }, { toOrgId: orgId }] }).session(session);
+      if (!transaction) throw fail('Transaction not found', 404);
+      if (transaction.toOrgId !== orgId) throw fail('The receiving organization must approve this transfer', 403);
+      if (transaction.status !== 'Pending') throw fail('Only Pending transactions can be approved', 409);
+      const { fromOrgId, toOrgId, amount, currency, description } = transaction;
+      const label = description || 'Intercompany Transfer';
 
-    const amount = Number(transaction.amount);
-
-    // 1. Resolve or create Intercompany Clearing accounts for both entities
-    // Originating Company: Due From Affiliate (Asset)
-    let dueFromAccount = await ChartOfAccount.findOne({
-      orgId: transaction.fromOrgId,
-      accountName: { $regex: /Due From.*Affiliate|Intercompany Receivable/i }
-    }).session(session);
-
-    if (!dueFromAccount) {
-      dueFromAccount = new ChartOfAccount({
-        orgId: transaction.fromOrgId,
-        accountName: 'Due From Affiliate / Subsidiary',
-        accountCode: 'IC-REC-001',
-        accountType: 'OtherCurrentAsset',
-        accountCategory: 'Asset',
-        currency: transaction.currency || 'INR',
-        isActive: true
+      transaction.fromJournalId = await inOrganization(fromOrgId, userId, async () => {
+        if (await CurrencyService.getBaseCurrency(fromOrgId) !== currency) throw fail('The transfer currency must match the originating company base currency', 409);
+        const dueFrom = await clearingAccount(fromOrgId, 'receivable', currency, session);
+        return postSide(fromOrgId, 'ICT-OUT', transaction, `Inter-Company Transfer Out: ${label} to ${toOrgId}`, [
+          { account: dueFrom, debits: amount, credits: 0, description: `Intercompany Receivable from ${toOrgId}` },
+          { account: transaction.fromAccountId, debits: 0, credits: amount, description: `Transfer Out to ${toOrgId}` }
+        ], session);
       });
-      await dueFromAccount.save({ session });
-    }
-
-    // Receiving Company: Due To Parent/Affiliate (Liability)
-    let dueToAccount = await ChartOfAccount.findOne({
-      orgId: transaction.toOrgId,
-      accountName: { $regex: /Due To.*Parent|Due To.*Affiliate|Intercompany Payable/i }
-    }).session(session);
-
-    if (!dueToAccount) {
-      dueToAccount = new ChartOfAccount({
-        orgId: transaction.toOrgId,
-        accountName: 'Due To Parent / Affiliate',
-        accountCode: 'IC-PAY-001',
-        accountType: 'OtherCurrentLiability',
-        accountCategory: 'Liability',
-        currency: transaction.currency || 'INR',
-        isActive: true
+      transaction.toJournalId = await inOrganization(toOrgId, userId, async () => {
+        if (await CurrencyService.getBaseCurrency(toOrgId) !== currency) throw fail('The transfer currency must match the receiving company base currency', 409);
+        const dueTo = await clearingAccount(toOrgId, 'payable', currency, session);
+        return postSide(toOrgId, 'ICT-IN', transaction, `Inter-Company Transfer In: ${label} from ${fromOrgId}`, [
+          { account: transaction.toAccountId, debits: amount, credits: 0, description: `Transfer In from ${fromOrgId}` },
+          { account: dueTo, debits: 0, credits: amount, description: `Intercompany Payable to ${fromOrgId}` }
+        ], session);
       });
-      await dueToAccount.save({ session });
-    }
-
-    // 2. Generate Journal for Originating Company (fromOrgId)
-    // Debit: Due From Affiliate (Asset)
-    // Credit: Originating Account (Bank / Expense / Asset)
-    const fromJournalNumber = `ICT-OUT-${Date.now().toString().slice(-6)}`;
-    const fromJournal = new Journal({
-      orgId: transaction.fromOrgId,
-      date: transaction.transactionDate,
-      journalNumber: fromJournalNumber,
-      notes: `Inter-Company Transfer Out: ${transaction.description || 'Intercompany Transfer'} to ${transaction.toOrgId}`,
-      reportingMethod: 'accrual',
-      currency: transaction.currency || 'INR',
-      subTotal: amount,
-      total: amount,
-      status: 'Published',
-      lineItems: [
-        {
-          account: dueFromAccount._id.toString(),
-          debits: amount,
-          credits: 0,
-          description: `Intercompany Receivable from ${transaction.toOrgId}`
-        },
-        {
-          account: transaction.fromAccountId,
-          debits: 0,
-          credits: amount,
-          description: `Transfer Out to ${transaction.toOrgId}`
-        }
-      ]
+      transaction.status = 'Posted';
+      return transaction.save({ session });
     });
-    await fromJournal.save({ session });
-
-    // 3. Generate Journal for Receiving Company (toOrgId)
-    // Debit: Receiving Account (Bank / Expense / Asset)
-    // Credit: Due To Parent / Affiliate (Liability)
-    const toJournalNumber = `ICT-IN-${Date.now().toString().slice(-6)}`;
-    const toJournal = new Journal({
-      orgId: transaction.toOrgId,
-      date: transaction.transactionDate,
-      journalNumber: toJournalNumber,
-      notes: `Inter-Company Transfer In: ${transaction.description || 'Intercompany Transfer'} from ${transaction.fromOrgId}`,
-      reportingMethod: 'accrual',
-      currency: transaction.currency || 'INR',
-      subTotal: amount,
-      total: amount,
-      status: 'Published',
-      lineItems: [
-        {
-          account: transaction.toAccountId,
-          debits: amount,
-          credits: 0,
-          description: `Transfer In from ${transaction.fromOrgId}`
-        },
-        {
-          account: dueToAccount._id.toString(),
-          debits: 0,
-          credits: amount,
-          description: `Intercompany Payable to ${transaction.fromOrgId}`
-        }
-      ]
-    });
-    await toJournal.save({ session });
-
-    transaction.status = 'Posted';
-    transaction.fromJournalId = fromJournal._id.toString();
-    transaction.toJournalId = toJournal._id.toString();
-    await transaction.save({ session });
-
-    await session.commitTransaction();
-    session.endSession();
-
-    // 4. Post Ledger Entries for both entities (outside MongoDB multi-doc session)
-    await LedgerService.postTransaction(
-      transaction.fromOrgId,
-      fromJournal._id.toString(),
-      'Manual Journal',
-      transaction.transactionDate,
-      [
-        { accountId: dueFromAccount._id.toString(), debit: amount, credit: 0 },
-        { accountId: transaction.fromAccountId, debit: 0, credit: amount }
-      ]
-    );
-
-    await LedgerService.postTransaction(
-      transaction.toOrgId,
-      toJournal._id.toString(),
-      'Manual Journal',
-      transaction.transactionDate,
-      [
-        { accountId: transaction.toAccountId, debit: amount, credit: 0 },
-        { accountId: dueToAccount._id.toString(), debit: 0, credit: amount }
-      ]
-    );
-
-    res.json(transaction);
+    res.json(result);
   } catch (error: any) {
-    await session.abortTransaction();
-    session.endSession();
-    res.status(400).json({ success: false, message: error.message });
+    res.status(error.statusCode || 400).json({ success: false, message: error.message });
   }
 };
 

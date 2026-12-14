@@ -74,6 +74,7 @@ export const verifyCapyngenToken = async (req: Request, res: Response, next: Nex
     (req as any).user = {
       _id: employeeDoc._id.toString(),
       role: employeeDoc.role || 'Employee',
+      hrmsRole: employeeDoc.role,
       email: employeeDoc.email,
       designation: employeeDoc.designation ? employeeDoc.designation.toString() : undefined,
       isWorkspaceOwner: isOwner,
@@ -159,6 +160,10 @@ export const requireBooksSubscription = async (req: Request, res: Response, next
 };
 
 const FEATURE_KEY_EQUIVALENTS: Record<string, string[]> = {
+  // Superadmin has no separate key for these two; they follow the feature they belong to.
+  'accounts-purchases-mileage': ['accounts-purchases-expenses', 'billing-expenses-list', 'inventory-procurement-purchase-orders'],
+  'accounts-inventory-landed-costs': ['accounts-inventory-adjustments', 'inventory-ops-adjustments'],
+  'inventory-ops-landed-costs': ['inventory-ops-adjustments', 'accounts-inventory-adjustments'],
   'accounts-items-directory': ['accounts-items-list', 'accounts-items-directory', 'inventory-items-list'],
   'accounts-items-list': ['accounts-items-list', 'accounts-items-directory', 'inventory-items-list'],
   'accounts-items-inventory-adjustments': ['accounts-inventory-adjustments', 'accounts-inventory-inventory-adjustments', 'accounts-items-inventory-adjustments', 'inventory-ops-adjustments'],
@@ -196,7 +201,6 @@ export function hasEntitledFeature(features: unknown, feature: string) {
 export const requireFeature = (requiredFeature: string) => {
   return async (req: Request, res: Response, next: NextFunction) => {
     try {
-      if (process.env.NODE_ENV === 'development') return next();
       const candidates = FEATURE_KEY_EQUIVALENTS[requiredFeature] || [requiredFeature];
 
       // Enforce subscription lock first

@@ -1018,7 +1018,7 @@ export class BillingReportsService {
     const rows = timeEntries.map((t: any) => {
       const empId = (t.employee?._id || t.employee || t.employeeId)?.toString();
       const pId = (t.project?._id || t.project || t.projectId)?.toString();
-      const empName = empId && empMap.has(empId) ? empMap.get(empId)! : (t.employeeName || 'Priya Verma');
+      const empName = empId && empMap.has(empId) ? empMap.get(empId)! : (t.employeeName || 'Unassigned');
       const projInfo = pId && projMap.has(pId) ? projMap.get(pId)! : { name: t.projectName || 'Apex Fleet Custom Firmware Integration', rate: 1500 };
 
       const hrs = t.hours || 0;
@@ -1079,7 +1079,7 @@ export class BillingReportsService {
     const rows = timeEntries.map((t: any) => {
       const empId = (t.employee?._id || t.employee || t.employeeId)?.toString();
       const pId = (t.project?._id || t.project || t.projectId)?.toString();
-      const empName = empId && empMap.has(empId) ? empMap.get(empId)! : (t.employeeName || 'Priya Verma');
+      const empName = empId && empMap.has(empId) ? empMap.get(empId)! : (t.employeeName || 'Unassigned');
       const projName = pId && projMap.has(pId) ? projMap.get(pId)! : (t.projectName || 'Apex Fleet Integration');
 
       return {
@@ -1139,7 +1139,7 @@ export class BillingReportsService {
     timeEntries.forEach((t: any) => {
       const empId = (t.employee?._id || t.employee || t.employeeId)?.toString();
       const pId = (t.project?._id || t.project || t.projectId)?.toString();
-      const emp = empId && empMap.has(empId) ? empMap.get(empId)! : (t.employeeName || 'Priya Verma');
+      const emp = empId && empMap.has(empId) ? empMap.get(empId)! : (t.employeeName || 'Unassigned');
 
       if (!resMap.has(emp)) {
         resMap.set(emp, {

@@ -3,6 +3,7 @@ import mongoose, { type ClientSession } from 'mongoose';
 import { Role } from '../models/Role';
 import { UserOrganization } from '../models/UserOrganization';
 import { requestContext } from '../../../context';
+import { recordAccessChange } from '../services/accessAudit';
 import { workspaceHasProduct } from '../../../core/middlewares/entitlements';
 
 function roleError(message: string, statusCode = 400) {
@@ -32,6 +33,13 @@ export function mergeRolePermissions(req: Request, submitted: unknown, previous?
   }
   delete next.accounts;
   delete next.apps.accounts;
+  // Managing users and roles belongs to workspace administrators and cannot be put into a role.
+  for (const scope of ['settings', 'books', 'billing', 'inventory']) {
+    const settings = scope === 'settings' ? next.settings : next[scope]?.settings;
+    if (!settings || typeof settings !== 'object') continue;
+    const { users: _users, roles: _roles, full: _full, ...rest } = settings;
+    if (scope === 'settings') next.settings = rest; else next[scope] = { ...next[scope], settings: rest };
+  }
   return next;
 }
 
@@ -95,6 +103,7 @@ export const createRole = async (req: Request, res: Response, next: NextFunction
     const orgId = workspaceId();
     const input = await roleInput(req, orgId);
     const doc = await Role.create({ ...input, orgId, permissions: mergeRolePermissions(req, input.permissions) });
+    await recordAccessChange(req, 'Role', 'Create', doc._id, undefined, { name: doc.name, permissions: doc.permissions });
     res.status(201).json({ success: true, data: doc });
   } catch (error) { respondToRoleError(error, next); }
 };
@@ -107,8 +116,11 @@ export const updateRole = async (req: Request, res: Response, next: NextFunction
       const role = await Role.findOne({ _id: id, orgId }).session(session);
       if (!role) throw roleError('Role not found', 404);
       const input = await roleInput(req, orgId, session, id);
+      const before = { name: role.name, permissions: role.permissions };
       role.set({ ...input, permissions: mergeRolePermissions(req, input.permissions, role.permissions) });
-      return role.save({ session });
+      await role.save({ session });
+      await recordAccessChange(req, 'Role', 'Update', role._id, before, { name: role.name, permissions: role.permissions }, session);
+      return role;
     });
     res.json({ success: true, data: doc });
   } catch (error) { respondToRoleError(error, next); }
@@ -127,6 +139,7 @@ export const deleteRole = async (req: Request, res: Response, next: NextFunction
       }
       const removed = await Role.findOneAndDelete({ _id: id, orgId }).session(session);
       if (!removed) throw roleError('Role not found', 404);
+      await recordAccessChange(req, 'Role', 'Delete', removed._id, { name: removed.name, permissions: removed.permissions }, undefined, session);
     });
     res.json({ success: true, message: 'Role deleted' });
   } catch (error) { next(error); }

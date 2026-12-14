@@ -1,12 +1,14 @@
 import inventoryCostAccountingRoutes from './domains/inventory/routes/inventoryCostAccountingRoutes';
 import { requireWorkspaceProductAccess } from './core/middlewares/workspaceProductAccess';
+import { workspaceAccess, enforceProductAccess } from './core/access/productAccess';
+import { installQuotaGuard } from './core/access/quotaGuard';
 import { workspaceProductContract } from './core/services/workspaceProductContract';
 import { getWorkspaceActor } from './core/services/workspaceActor';
 import bankTransferRoutes from './domains/books/routes/bankTransferRoutes';
 import { getBankTransactions } from './domains/books/controllers/bankAccountController';
 import bankingRuleRoutes from './domains/books/routes/bankingRuleRoutes';
 import { getReconciliationFeeds } from './domains/books/controllers/reconciliationController';
-import { requirePermission as requireSettingsPermission } from './domains/core/middlewares/permissionMiddleware';
+import { requireWorkspaceAdmin } from './domains/core/middlewares/permissionMiddleware';
 import { requestContextMiddleware } from './core/middlewares/requestContext';
 import express from 'express';
 import { createProxyMiddleware } from 'http-proxy-middleware';
@@ -43,7 +45,6 @@ import rbacRoutes from './domains/core/routes/rbacRoutes';
 import approvalRoutes from './domains/core/routes/approvalRoutes';
 import { loadRbacContext } from './domains/core/middlewares/rbacMiddleware';
 import { inviteUser, assignEmployeeRole, getOrganizationUsers } from './domains/core/controllers/userManagementController';
-import { purgeCompanyTestData } from './domains/core/controllers/adminDataController';
 import booksDashboardRoutes from './domains/books/routes/dashboardRoutes';
 import chartOfAccountRoutes from './domains/books/routes/chartOfAccountRoutes';
 import openingBalanceRoutes from './domains/books/routes/openingBalanceRoutes';
@@ -67,13 +68,6 @@ import packageRoutes from './domains/books/routes/packageRoutes';
 import landedCostRoutes from './domains/books/routes/landedCostRoutes';
 import cycleCountRoutes from './domains/books/routes/cycleCountRoutes';
 import testRoutes from './domains/books/routes/testRoutes';
-import employeeRoutes from './domains/books/routes/employeeRoutes';
-import attendanceRoutes from './domains/books/routes/attendanceRoutes';
-import leaveRoutes from './domains/books/routes/leaveRoutes';
-import salaryStructureRoutes from './domains/books/routes/salaryStructureRoutes';
-import payrollRoutes from './domains/books/routes/payrollRoutes';
-import employeeExpenseClaimRoutes from './domains/books/routes/employeeExpenseClaimRoutes';
-import hrmsReportsRoutes from './domains/books/routes/hrmsReportsRoutes';
 import { aiRoutes } from './domains/books/routes/aiRoutes';
 import journalRoutes from './domains/books/routes/journalRoutes';
 import recurringJournalRoutes from './domains/books/routes/recurringJournalRoutes';
@@ -126,6 +120,7 @@ import creditNoteRoutes from './domains/books/routes/creditNoteRoutes';
 import vendorCreditRoutes from './domains/books/routes/vendorCreditRoutes';
 
 dotenv.config();
+installQuotaGuard();
 
 connectDB();
 
@@ -380,7 +375,7 @@ app.post('/api/v1/employees/login', express.json(), async (req, res) => {
                         lastName: employee.lastName || '',
                         role: employee.role || 'Employee',
                         isWorkspaceOwner: false,
-                        isAdmin: (employee.role || '').toLowerCase().includes('admin'),
+                        isAdmin: String(employee.role || '').trim().toLowerCase() === 'admin',
                         companyId: companyIdStr,
                         orgId: companyIdStr,
                         company: {
@@ -628,7 +623,11 @@ app.get(
 
         const actor = await getWorkspaceActor(req, String(orgId));
         if (!actor) return res.status(403).json({ success: false, message: 'Workspace membership is not active' });
+        const product = currentProduct === 'accounts' ? 'books' : currentProduct === 'billing' ? 'billing' : 'inventory';
+        const workspace = subdomain && entitlements
+            ? await workspaceAccess(subdomain, String(orgId), entitlements.products || [], product, actor) : { access: {}, planPermissions: [] };
         const dataObj = {
+            ...workspace,
             rolePermissions: actor.permissions, isAdmin: actor.isAdmin,
             subscription: subscription || null,
             plan: plan || null,
@@ -697,10 +696,9 @@ app.use('/api/v1/approvals', verifyCapyngenToken, loadRbacContext, approvalRoute
 app.use('/api/v1/books/approvals', verifyCapyngenToken, requireEntitlement, requireProduct('accounts'), requireWorkspaceProductAccess('accounts'), loadRbacContext, approvalRoutes);
 
 // User & Settings Compatibility Routes
-app.post('/api/v1/settings/users/books-only-user', verifyCapyngenToken, loadRbacContext, requireSettingsPermission('settings', 'users', 'create'), dynamicPlanQuotaInterceptor, inviteUser);
-app.patch('/api/v1/settings/users/:id/books-role', verifyCapyngenToken, loadRbacContext, requireSettingsPermission('settings', 'users', 'edit'), assignEmployeeRole);
-app.get('/api/v1/settings/users', verifyCapyngenToken, loadRbacContext, requireSettingsPermission('settings', 'users', 'view'), getOrganizationUsers);
-app.post('/api/v1/books/admin/purge-test-data', verifyCapyngenToken, loadRbacContext, purgeCompanyTestData);
+app.post('/api/v1/settings/users/books-only-user', verifyCapyngenToken, loadRbacContext, requireWorkspaceAdmin, dynamicPlanQuotaInterceptor, inviteUser);
+app.patch('/api/v1/settings/users/:id/books-role', verifyCapyngenToken, loadRbacContext, requireWorkspaceAdmin, assignEmployeeRole);
+app.get('/api/v1/settings/users', verifyCapyngenToken, loadRbacContext, requireWorkspaceAdmin, getOrganizationUsers);
 
 // Routes
 import uploadRoutes from './routes/uploadRoutes';
@@ -736,9 +734,11 @@ app.get('/api/v1/books/debug-me', verifyCapyngenToken, async (req: any, res: any
         res.json({ error: err.message });
     }
   });
-app.use('/api/v1/books', verifyCapyngenToken, requireEntitlement, requireProduct('accounts'), requireWorkspaceProductAccess('accounts'), requireBooksSubscription, dynamicPlanQuotaInterceptor);
-app.use('/api/v1/billing', verifyCapyngenToken, requireEntitlement, requireProduct('billing'), requireWorkspaceProductAccess('billing'), dynamicPlanQuotaInterceptor);
-app.use('/api/v1/inventory', verifyCapyngenToken, requireEntitlement, requireProduct('inventory'), requireWorkspaceProductAccess('inventory'), dynamicPlanQuotaInterceptor);
+app.use('/api/v1/books', verifyCapyngenToken, requireEntitlement, requireProduct('accounts'), requireWorkspaceProductAccess('accounts'), requireBooksSubscription);
+app.use('/api/v1/billing', verifyCapyngenToken, requireEntitlement, requireProduct('billing'), requireWorkspaceProductAccess('billing'));
+app.use('/api/v1/inventory', verifyCapyngenToken, requireEntitlement, requireProduct('inventory'), requireWorkspaceProductAccess('inventory'));
+// Superadmin plan and role matrix enforcement for every product route mounted below, then plan limits.
+app.use(['/api/v1/books', '/api/v1/billing', '/api/v1/inventory'], enforceProductAccess, dynamicPlanQuotaInterceptor);
 
 app.get(['/api/v1/books/plan-quotas', '/api/v1/billing/plan-quotas', '/api/v1/inventory/plan-quotas'], verifyCapyngenToken, async (req: any, res: any) => {
   try {
@@ -864,13 +864,6 @@ app.use(['/api/v1/books/time-entries', '/api/v1/books/time-tracking/timesheet', 
 app.use(['/api/v1/books/transaction-locks', '/api/v1/books/accountant/transaction-locking', '/api/v1/books/accountant/transaction-locks'], transactionLockRoutes);
 app.use(['/api/v1/books/audit-trail', '/api/v1/books/accountant/audit-trail'], auditLogRoutes);
 app.use('/api/v1/books/reports', reportsRoutes);
-app.use('/api/v1/books/hrms/employees', employeeRoutes);
-app.use('/api/v1/books/hrms/attendance', attendanceRoutes);
-app.use('/api/v1/books/hrms/leaves', leaveRoutes);
-app.use('/api/v1/books/hrms/salary-structures', salaryStructureRoutes);
-app.use('/api/v1/books/hrms/payroll', payrollRoutes);
-app.use('/api/v1/books/hrms/expense-claims', employeeExpenseClaimRoutes);
-app.use('/api/v1/books/hrms/reports', hrmsReportsRoutes);
 app.use('/api/v1/books/documents', require('./domains/books/routes/documentRoutes').default);
 app.use('/api/v1/billing/documents', verifyCapyngenToken, requireFeature('billing-documents'), require('./domains/books/routes/documentRoutes').default);
 app.use('/api/v1/inventory/documents', verifyCapyngenToken, requireFeature('inventory-documents'), require('./domains/books/routes/documentRoutes').default);

@@ -46,7 +46,7 @@ export const SUPPORTED_APPROVAL_MODULES = [
   { id: 'payments_made', label: 'Payments Made', model: 'BooksPaymentMade' },
   { id: 'expenses', label: 'Expenses & Reimbursements', model: 'Expense' },
   { id: 'transfer_orders', label: 'Inter-Warehouse Transfers', model: 'BooksTransferOrder' },
-  { id: 'inventory_adjustments', label: 'Inventory Adjustments', model: 'InventoryAdjustment' },
+  { id: 'inventory_adjustments', label: 'Inventory Adjustments', model: 'BooksInventoryAdjustment' },
   { id: 'manual_journals', label: 'Manual Journals (General Ledger)', model: 'Journal' },
 ];
 
@@ -371,7 +371,7 @@ export class ApprovalWorkflowService {
     request.timeline.push({
       action: 'Approved',
       actorId: approverUser._id?.toString() || approverUser.id,
-      actorName: approverUser.displayName || approverUser.name || approverUser.email || 'Priya Verma (Finance Manager)',
+      actorName: approverUser.displayName || approverUser.name || approverUser.email || 'Approver',
       role: 'Manager / Approver',
       timestamp: new Date(),
       comments: comments || 'Verified line items, pricing, and commercial terms. Approved for execution.',
@@ -723,7 +723,7 @@ export class ApprovalWorkflowService {
     request.timeline.push({
       action: 'Rejected',
       actorId: approverUser._id?.toString() || approverUser.id,
-      actorName: approverUser.displayName || approverUser.name || approverUser.email || 'Priya Verma (Finance Manager)',
+      actorName: approverUser.displayName || approverUser.name || approverUser.email || 'Approver',
       role: 'Manager / Approver',
       timestamp: new Date(),
       comments: reason,

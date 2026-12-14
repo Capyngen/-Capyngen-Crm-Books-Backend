@@ -421,7 +421,7 @@ export const getBillingDrilldown = async (req: Request, res: Response, next: Nex
 
       results = timesheets.map((t: any) => {
         const empId = (t.employee?._id || t.employee || t.employeeId)?.toString();
-        const empName = empId && empMap.has(empId) ? empMap.get(empId)! : (t.employeeName || 'Priya Verma');
+        const empName = empId && empMap.has(empId) ? empMap.get(empId)! : (t.employeeName || 'Unassigned');
         const projName = projectDoc?.projectName || t.projectName || 'Project Task';
 
         return {
@@ -484,7 +484,7 @@ export const getBillingDrilldown = async (req: Request, res: Response, next: Nex
       results = filteredTimesheets.map((t: any) => {
         const empId = (t.employee?._id || t.employee || t.employeeId)?.toString();
         const pId = (t.project?._id || t.project || t.projectId)?.toString();
-        const empName = empId && empMap.has(empId) ? empMap.get(empId)! : (t.employeeName || 'Priya Verma');
+        const empName = empId && empMap.has(empId) ? empMap.get(empId)! : (t.employeeName || 'Unassigned');
         const projName = pId && projMap.has(pId) ? projMap.get(pId)! : (t.projectName || 'Apex Fleet Integration');
 
         return {

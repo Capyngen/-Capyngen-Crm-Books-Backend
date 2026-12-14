@@ -14,7 +14,8 @@ export const getAuditLogs = async (req: Request, res: Response) => {
     const { module, action, userId, startDate, endDate, limit = 100, page = 1 } = req.query;
 
     const filter: any = { orgId };
-    if (module) filter.module = String(module);
+    // User and role changes are listed for administrators under /rbac/history.
+    filter.module = module && !String(module).startsWith('Access:') ? String(module) : { $not: /^Access:/ };
     if (action) filter.action = String(action);
     if (userId) filter.userId = String(userId);
 
@@ -42,29 +43,5 @@ export const getAuditLogs = async (req: Request, res: Response) => {
     });
   } catch (error: any) {
     res.status(500).json({ message: error.message || 'Error fetching audit logs' });
-  }
-};
-
-export const createAuditLog = async (req: Request, res: Response) => {
-  try {
-    const orgId = getOrgId(req);
-    const { module, action, recordId, oldValues, newValues, reason } = req.body;
-    const userId = (req as any).user?._id?.toString() || (req as any).user?.email || 'system';
-
-    const log = new AuditLog({
-      orgId,
-      userId,
-      module: module || 'General',
-      action: action || 'Create',
-      recordId,
-      oldValues,
-      newValues,
-      reason
-    });
-
-    await log.save();
-    res.status(201).json({ success: true, log });
-  } catch (error: any) {
-    res.status(400).json({ message: error.message || 'Error creating audit log' });
   }
 };

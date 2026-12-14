@@ -72,7 +72,8 @@ export const createJournal = async (req: Request, res: Response) => {
       reportingMethod,
       lineItems,
       orgId,
-      companyId: orgId
+      companyId: orgId,
+      isManual: true
     });
     
     // Double-entry validation

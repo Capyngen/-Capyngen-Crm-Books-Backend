@@ -7,8 +7,10 @@ import { Role } from '../models/Role';
 
 export const setupOrganization = async (req: Request, res: Response) => {
   try {
+    // The owner is always the signed-in user, never an ID supplied by the client.
+    const userId = (req as any).user?._id;
+    if (!userId) return res.status(401).json({ message: 'Authentication is required' });
     const { 
-      userId, 
       companyName, 
       industry, 
       location, 
@@ -55,7 +57,7 @@ export const setupOrganization = async (req: Request, res: Response) => {
 
 export const getOrganizations = async (req: Request, res: Response) => {
   try {
-    const userId = (req.headers['x-user-id'] as string) || (req as any).user?._id;
+    const userId = (req as any).user?._id;
     const userEmail = (req as any).user?.email;
 
     // Fetch mappings by userId or email

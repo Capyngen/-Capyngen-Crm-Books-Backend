@@ -30,9 +30,11 @@ export const updateTransactionLock = async (req: Request, res: Response, next: N
     const orgId = store?.orgId || (req.headers['x-org-id'] as string) || (req as any).user?.orgId || (req as any).orgId;
     if (!orgId) return res.status(400).json({ success: false, message: 'Missing orgId' });
 
+    const fields = ['salesLockDate', 'purchasesLockDate', 'bankingLockDate', 'accountantLockDate', 'allLockDate', 'reason', 'negativeStockRestriction', 'partialUnlocks'];
+    const values = Object.fromEntries(fields.filter(field => Object.hasOwn(req.body || {}, field)).map(field => [field, req.body[field]]));
     const lock = await TransactionLock.findOneAndUpdate(
       { orgId },
-      { ...req.body, lockedBy: (req as any).user?._id || 'System' },
+      { ...values, lockedBy: (req as any).user?._id || 'System' },
       { new: true, upsert: true }
     );
 

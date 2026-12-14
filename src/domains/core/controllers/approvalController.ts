@@ -1,6 +1,8 @@
 import { Request, Response, NextFunction } from 'express';
 import mongoose from 'mongoose';
-import { ApprovalWorkflowService } from '../../../core/services/ApprovalWorkflowService';
+import { ApprovalWorkflowService, SUPPORTED_APPROVAL_MODULES } from '../../../core/services/ApprovalWorkflowService';
+import { getWorkspaceActor } from '../../../core/services/workspaceActor';
+import { VendorAdvance } from '../../books/services/VendorAdvanceService';
 import { ApprovalRequest } from '../../../core/models/ApprovalRequest';
 import { Role } from '../models/Role';
 import { UserOrganization } from '../models/UserOrganization';
@@ -28,7 +30,7 @@ async function resolveAuthContext(req: Request) {
   const contextStore = requestContext.getStore();
   const orgId = (req as any).org?._id?.toString() || contextStore?.orgId || (req as any).user?.companyId || req.headers['x-org-id'] as string;
   const user = (req as any).user || {
-    id: contextStore?.userId || req.headers['x-user-id'] as string,
+    id: contextStore?.userId,
     role: contextStore?.isAdmin ? 'Admin' : 'User',
     isAdmin: contextStore?.isAdmin
   };
@@ -119,12 +121,12 @@ export const getRules = async (req: Request, res: Response, next: NextFunction) 
  */
 export const updateRule = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const { orgId, user, userRole } = await resolveAuthContext(req);
+    const { orgId } = await resolveAuthContext(req);
     if (!orgId) return res.status(400).json({ success: false, message: 'Missing orgId' });
 
-    const roleName = String(user?.role || userRole || '').toLowerCase();
-    const isAllowedAdmin = Boolean(user?.isWorkspaceOwner || user?.isAdmin || roleName.includes('admin') || roleName.includes('owner'));
-    if (!isAllowedAdmin) {
+    // A role named "HR Admin" or "Product Owner" is not a workspace administrator.
+    const actor = await getWorkspaceActor(req, String(orgId));
+    if (!actor?.isAdmin) {
       return res.status(403).json({ success: false, message: 'Forbidden: Only workspace Admin/Owner can modify approval rules' });
     }
 
@@ -382,18 +384,32 @@ export const submitForApproval = async (req: Request, res: Response, next: NextF
     const { orgId, user, roleId } = await resolveAuthContext(req);
     if (!orgId) return res.status(400).json({ success: false, message: 'Missing orgId' });
 
-    const { module, documentId, documentNumber, amount, customerOrVendorName } = req.body;
-    if (!module || !documentId) {
-      return res.status(400).json({ success: false, message: 'Module and documentId are required' });
+    const { module, documentId } = req.body || {};
+    const supported = SUPPORTED_APPROVAL_MODULES.find(entry => entry.id === module);
+    if (!supported || !mongoose.isValidObjectId(documentId)) {
+      return res.status(400).json({ success: false, message: 'A supported module and documentId are required' });
     }
+
+    // Saving a document creates its first request. This endpoint only sends a rejected document back for
+    // review, so an already posted document can never be queued and posted a second time.
+    const actor = await getWorkspaceActor(req, String(orgId));
+    const previous = await ApprovalRequest.findOne({ orgId, module, entityId: String(documentId) }).lean();
+    if (!actor || !previous) return res.status(404).json({ success: false, message: 'Approval request not found' });
+    if (previous.status !== 'Rejected') return res.status(409).json({ success: false, message: 'Only a rejected document can be re-submitted' });
+    if (!actor.isAdmin && String(previous.requestedBy) !== actor.id) {
+      return res.status(403).json({ success: false, message: 'Only the original requester or an administrator can re-submit this document' });
+    }
+    const document: any = await mongoose.model(supported.model).findOne({ _id: documentId, orgId }).lean()
+      || (module === 'payments_made' ? await VendorAdvance.findOne({ _id: documentId, orgId }).lean() : null);
+    if (!document) return res.status(404).json({ success: false, message: 'Document not found' });
 
     const request = await ApprovalWorkflowService.submitForApproval({
       orgId,
       module,
       documentId,
-      documentNumber,
-      amount: Number(amount || 0),
-      customerOrVendorName,
+      documentNumber: previous.documentNumber,
+      amount: Number(document.total ?? document.amount ?? previous.amount ?? 0),
+      customerOrVendorName: previous.customerOrVendorName,
       requestedBy: user._id?.toString() || user.id || 'system',
       requestedByName: user.displayName || user.name || user.email || 'Subordinate User',
       creatorRoleId: roleId
